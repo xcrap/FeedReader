@@ -38,6 +38,7 @@ export function Story({
 }: StoryProps & { featured?: boolean }) {
   return (
     <article
+      data-unread-id={a.seen ? undefined : a.id}
       className={(featured ? "feature" : "story") + (a.seen ? " seen" : "")}
     >
       <Picture article={a} feed={feed} eager={featured} />

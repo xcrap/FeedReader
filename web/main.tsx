@@ -1,5 +1,11 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ArrowDownWideNarrow,
   ArrowUpWideNarrow,
@@ -45,6 +51,7 @@ import {
   type Feed,
   type Library,
 } from "./common";
+import { crossedUnread, groupUnread } from "./read";
 import Manage from "./Manage";
 import { Reader, Story } from "./Stories";
 import Login from "./Login";
@@ -140,8 +147,15 @@ function Workspace({ user }: { user: User }) {
   const page = useRef<HTMLDivElement>(null),
     search = useRef<HTMLInputElement>(null);
   const version = useRef(0);
+  const lastTop = useRef(0);
+  const manualUnread = useRef(new Set<number>());
+  const [passed, setPassed] = useState<Set<number>>(() => new Set());
+  const queuedRead = useRef<number[] | null>(null);
+  const writeQueue = useRef(Promise.resolve());
   async function load() {
     const current = ++version.current;
+    await writeQueue.current;
+    if (current !== version.current) return;
     try {
       const response = await api<Library>("library");
       if (current === version.current) {
@@ -156,10 +170,24 @@ function Workspace({ user }: { user: User }) {
   }
   useEffect(() => {
     void load();
+    // A navigation can interrupt a fast scroll before the next batch starts.
+    function flushReads() {
+      const ids = queuedRead.current;
+      if (!ids?.length) return;
+      queuedRead.current = null;
+      void api("articles", "PATCH", {
+        ids: ids.splice(0),
+        action: "read",
+      }).catch(() => {});
+    }
+    window.addEventListener("pagehide", flushReads);
     const timer = setInterval(() => {
       if (!document.hidden) void load();
     }, 60000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", flushReads);
+    };
   }, []);
   useEffect(() => {
     if (!data.busy) return;
@@ -171,11 +199,30 @@ function Workspace({ user }: { user: User }) {
     const timer = setTimeout(() => setNotice(undefined), 5000);
     return () => clearTimeout(timer);
   }, [notice]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    manualUnread.current.clear();
+    setPassed(new Set());
     setLimit(40);
     setSlide(0);
     page.current?.scrollTo(0, 0);
   }, [view, query, unread, reverse]);
+  // Navigation, layout changes and refreshes can move the feed without a scroll.
+  useLayoutEffect(() => {
+    lastTop.current = page.current?.scrollTop ?? 0;
+  }, [
+    view,
+    query,
+    unread,
+    reverse,
+    layout,
+    width,
+    collapsed,
+    data.feeds,
+    slide,
+    reading,
+    drawer,
+    panel,
+  ]);
   const { feeds, articles } = data;
   const feedsByID = new Map(feeds.map((f) => [f.id, f]));
   const folders = [...new Set(feeds.map((f) => f.folder))].sort((a, b) =>
@@ -194,9 +241,7 @@ function Workspace({ user }: { user: User }) {
       "All articles";
   const date = new Date(now),
     midnight = new Date(now).setHours(0, 0, 0, 0);
-  const counts = new Map<number, number>();
-  for (const a of articles)
-    if (!a.seen) counts.set(a.feedId, (counts.get(a.feedId) || 0) + 1);
+  const byFeed = groupUnread(articles);
   const today = articles.filter((a) => a.published >= midnight);
   const totals: Record<string, number> = {
     today: today.filter((a) => !a.seen).length,
@@ -220,7 +265,9 @@ function Workspace({ user }: { user: User }) {
             : currentFeed
               ? articles.filter((a) => a.feedId === currentFeed.id)
               : articles;
-  const sorted = subset.filter((a) => !unread || !a.seen);
+  // Keep scrolled rows in place until the next visit so Unread only doesn't
+  // shift the next article or replace a highlight while scrolling.
+  const sorted = subset.filter((a) => !unread || !a.seen || passed.has(a.id));
   if (reverse) sorted.reverse();
   const numCards = width >= 1840 ? 4 : width >= 1130 ? 3 : width >= 640 ? 2 : 1;
   const picks: Article[] = [],
@@ -273,7 +320,13 @@ function Workspace({ user }: { user: User }) {
       search.current?.select();
     });
   };
-  async function act(ids: number[], action: Action) {
+  function act(ids: number[], action: Action, undo = false) {
+    if (!ids.length) return;
+    for (const id of ids) {
+      if (action === "unread" && !undo) manualUnread.current.add(id);
+      if (action === "open" || action === "read")
+        manualUnread.current.delete(id);
+    }
     const affected = new Set(ids);
     ++version.current;
     setData((prev) => ({
@@ -293,12 +346,24 @@ function Workspace({ user }: { user: User }) {
             },
       ),
     }));
-    try {
-      await api("articles", "PATCH", { ids, action });
-    } catch {
-      notify("Could not save. Please try again.");
-      void load();
+    // Coalesce consecutive read updates while the previous write is in flight.
+    // Keep explicit actions like Undo in order with the automatic updates.
+    if (action === "read" && queuedRead.current) {
+      queuedRead.current.push(...ids);
+      return;
     }
+    const batch = ids.slice();
+    queuedRead.current = action === "read" ? batch : null;
+    writeQueue.current = writeQueue.current.then(async () => {
+      if (!batch.length) return;
+      if (queuedRead.current === batch) queuedRead.current = null;
+      try {
+        await api("articles", "PATCH", { ids: batch, action });
+      } catch {
+        notify("Could not save. Please try again.");
+        void load();
+      }
+    });
   }
   const open = (id: number, ids = order) => {
     setReading({ id, order: ids });
@@ -318,13 +383,56 @@ function Workspace({ user }: { user: User }) {
       notify("Could not refresh feeds");
     }
   }
-  function markAll() {
-    const ids = subset.filter((a) => !a.seen).map((a) => a.id);
+  function trackScroll() {
+    const root = page.current;
+    if (!root) return;
+    const top = Math.max(0, root.scrollTop);
+    const distance = top - lastTop.current;
+    lastTop.current = top;
+    if (
+      distance <= 0 ||
+      reading ||
+      (isMobile && drawer) ||
+      panel ||
+      document.hidden
+    )
+      return;
+    const ids = crossedUnread(
+      root.getElementsByTagName("article"),
+      root.getBoundingClientRect().top,
+      distance,
+    ).filter((id) => !manualUnread.current.has(id));
+    if (!ids.length) return;
+    if (unread) setPassed((prev) => new Set([...prev, ...ids]));
+    void act(ids, "read");
+  }
+  function markAll(ids: number[]) {
+    if (!ids.length) return;
+    setDrawer(false);
+    if (unread) {
+      const selected = new Set(ids);
+      if (subset.every((a) => a.seen || selected.has(a.id)))
+        setPassed(new Set());
+    }
     void act(ids, "read");
     notify(ids.length + " marked as read", () => {
-      void act(ids, "unread");
+      void act(ids, "unread", true);
       setNotice(undefined);
     });
+  }
+  function counter(name: string, ids: number[]) {
+    if (!ids.length) return null;
+    const label = "Mark " + ids.length + " as read in " + name;
+    return (
+      <button
+        className="unread-count"
+        title={label}
+        aria-label={label}
+        onClick={() => markAll(ids)}
+      >
+        {ids.length}
+      </button>
+    );
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -426,10 +534,7 @@ function Workspace({ user }: { user: User }) {
         {folders.map((name) => {
           const children = feeds.filter((f) => f.folder === name),
             expandedNow = expanded.includes(name);
-          const count = children.reduce(
-            (sum, f) => sum + (counts.get(f.id) || 0),
-            0,
-          );
+          const folderIds = children.flatMap((f) => byFeed.get(f.id) ?? []);
           return (
             <div key={name}>
               <div
@@ -455,22 +560,29 @@ function Workspace({ user }: { user: User }) {
                 >
                   {category(name)}
                   <span className="truncate">{name}</span>
-                  {!!count && <small>{count}</small>}
                 </button>
+                {counter(name, folderIds)}
               </div>
               {expandedNow &&
                 children.map((f) => (
-                  <button
+                  <div
                     key={f.id}
-                    className="nav-row child"
-                    title={f.title}
-                    aria-current={currentFeed?.id === f.id ? "page" : undefined}
-                    onClick={() => goto("feed:" + f.id)}
+                    className="folder-row child"
+                    data-current={!searchTerm && currentFeed?.id === f.id}
                   >
-                    <SourceIcon feed={f} />
-                    <span className="truncate">{f.title}</span>
-                    <small>{counts.get(f.id)}</small>
-                  </button>
+                    <button
+                      className="nav-row"
+                      title={f.title}
+                      aria-current={
+                        currentFeed?.id === f.id ? "page" : undefined
+                      }
+                      onClick={() => goto("feed:" + f.id)}
+                    >
+                      <SourceIcon feed={f} />
+                      <span className="truncate">{f.title}</span>
+                    </button>
+                    {counter(f.title, byFeed.get(f.id) ?? [])}
+                  </div>
                 ))}
             </div>
           );
@@ -528,7 +640,13 @@ function Workspace({ user }: { user: User }) {
               {sidebar}
             </Modal>
           )}
-      <main ref={page} className="page">
+      <main
+        ref={page}
+        className="page"
+        tabIndex={0}
+        aria-label={title}
+        onScroll={trackScroll}
+      >
         <div className="content">
           <header>
             {(isMobile || collapsed) && (
@@ -584,7 +702,9 @@ function Workspace({ user }: { user: User }) {
               <button
                 className="button mark"
                 disabled={!hasUnread}
-                onClick={markAll}
+                onClick={() =>
+                  markAll(subset.filter((a) => !a.seen).map((a) => a.id))
+                }
                 title="Mark all as read"
                 aria-label="Mark all as read"
               >

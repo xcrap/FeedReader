@@ -8,6 +8,10 @@ Today brings together articles published since midnight in your browser's time z
 
 Choose list, grid or compact view. Open an article to read the content provided by its publisher. Some feeds provide only a summary. Read original opens the publisher's page. Bookmarks, reading history and unread status persist in SQLite.
 
+Scrolling a story completely past the top marks it as read. Only stories you open appear in Recently read. With Unread only enabled, stories you scroll past stay in place until you change views or reset the filter.
+
+Click the number beside a folder or an individual feed to mark its unread stories as read. This works from any view. Undo restores the previous unread items.
+
 | Shortcut                  | Action                                   |
 | :------------------------ | :--------------------------------------- |
 | Command K, Control K or / | Search titles, sources and excerpts      |

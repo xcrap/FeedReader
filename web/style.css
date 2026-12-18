@@ -299,7 +299,8 @@ nav {
 .nav-row > svg {
   color: #b3b5bb;
 }
-.nav-row small {
+.nav-row small,
+.unread-count {
   margin-left: auto;
   font-size: 12px;
   font-weight: 450;
@@ -360,10 +361,26 @@ nav {
 .folder-row .icon[aria-expanded="true"] svg {
   transform: rotate(90deg);
 }
-.child {
+.folder-row.child {
   font-size: 13px;
+  height: 36px;
+}
+.folder-row.child .nav-row {
+  height: 100%;
   padding-left: 37px;
-  height: 34px;
+}
+.unread-count {
+  flex-shrink: 0;
+  min-width: 36px;
+  min-height: 32px;
+  padding: 0 9px;
+  text-align: right;
+  margin-right: 4px;
+  border-radius: 7px;
+}
+.unread-count:focus-visible {
+  color: var(--green);
+  background: var(--active);
 }
 .add {
   height: 39px;
@@ -1122,6 +1139,10 @@ dialog::backdrop {
   .subscriptions button:hover {
     background: #222427;
     color: white;
+  }
+  .unread-count:hover {
+    color: var(--green);
+    background: #394632;
   }
   .nav-row:hover,
   .folder-row .icon:hover,

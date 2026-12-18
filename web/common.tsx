@@ -16,13 +16,16 @@ export async function api<T = any>(
   method = "GET",
   body?: unknown,
 ): Promise<T> {
+  const payload = typeof body === "string" ? body : JSON.stringify(body);
   const r = await fetch("/api/" + path, {
     method,
+    keepalive:
+      path === "articles" && method === "PATCH" && payload?.length < 32000,
     headers: {
       "Content-Type":
         typeof body === "string" ? "text/xml" : "application/json",
     },
-    body: typeof body === "string" ? body : JSON.stringify(body),
+    body: payload,
   });
   if (r.status === 401) location.reload();
   const data = await r.json().catch(() => ({ error: "Please try again." }));
