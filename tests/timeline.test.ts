@@ -1,0 +1,150 @@
+import { expect, test } from "bun:test";
+import type { Article, Feed } from "../web/common";
+import {
+  anchorIndex,
+  restoreLimit,
+  folderOf,
+  folderStory,
+  lastView,
+  mergeLibrary,
+  preferences,
+  savePreferences,
+  selection,
+  type Snapshot,
+} from "../web/timeline";
+
+const feeds: Feed[] = ["Art", "Art", "Travel"].map((folder, i) => ({
+  id: i + 1,
+  folder,
+  title: "Journal " + i,
+  site: "",
+  url: "",
+  checked: 0,
+  lastSuccess: 0,
+  error: "",
+}));
+const byID = new Map(feeds.map((f) => [f.id, f]));
+function article(id: number, feedId = 1): Article {
+  return {
+    id,
+    feedId,
+    title: "Item " + id,
+    snippet: "Sample",
+    link: "",
+    published: id,
+    image: false,
+    saved: 0,
+    seen: 0,
+    opened: 0,
+  };
+}
+test("a folder search and its bulk actions use only matching subscriptions", () => {
+  const items = [article(1), article(2, 2), article(3, 3)];
+  const matches = (view: string, query = "sample") =>
+    selection(items, byID, view, 2, query).map((a) => a.id);
+  expect(matches("folder:Art")).toEqual([1, 2]);
+  expect(matches("folder:Travel", "journal 1")).toEqual([]);
+  expect(matches("folder:Art", "journal 1")).toEqual([2]);
+  expect(matches("feed:2")).toEqual([2]);
+  expect(matches("feed:4")).toEqual([]);
+  expect(matches("today")).toEqual([2, 3]);
+  expect(matches("all")).toEqual([1, 2, 3]);
+  items[0]!.saved = 12;
+  items[2]!.saved = 23;
+  expect(matches("saved")).toEqual([3, 1]);
+  expect(matches("history")).toEqual([]);
+});
+test("refresh accumulates only new articles while updating existing read and feed status", () => {
+  const original: Snapshot = {
+    articles: [article(1)],
+    feeds,
+    busy: false,
+    pending: new Set(),
+  };
+  const incoming = {
+    ...original,
+    articles: [article(2), { ...article(1), seen: 1 }],
+    busy: true,
+  };
+  const first = mergeLibrary(original, incoming, false);
+  expect([...first.pending]).toEqual([2]);
+  expect(first.busy).toBe(true);
+  expect(first.articles[1]?.seen).toBe(1);
+  const latest = {
+    ...incoming,
+    articles: [article(3, 3), ...incoming.articles],
+    busy: false,
+  };
+  const next = mergeLibrary(first, latest, false);
+  expect([...next.pending]).toEqual([3, 2]);
+  expect(
+    selection(next.articles, byID, "folder:Art", 0, "")
+      .filter((a) => next.pending.has(a.id))
+      .map((a) => a.id),
+  ).toEqual([2]);
+  expect(mergeLibrary(next, latest, true).pending.size).toBe(0);
+  expect(
+    mergeLibrary({ ...original, articles: [] }, latest, false).pending.size,
+  ).toBe(0);
+  expect(mergeLibrary(next, incoming, false).pending.has(3)).toBe(false);
+});
+test("returning to a long timeline follows the article even after another batch arrives", () => {
+  const position = { id: 123, next: 124, top: 6000 };
+  const order = Array.from({ length: 185 }, (_, i) => i + 1);
+  expect(anchorIndex(position, order)).toBe(122);
+  expect(anchorIndex(position, [201, 202, ...order])).toBe(124);
+  expect(anchorIndex(position, [2, 3, 124])).toBe(2);
+  expect(anchorIndex(position, [])).toBe(-1);
+});
+test("folder preferences persist separately, apply to child feeds and recover from deleted views", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    },
+  });
+  try {
+    const prefs = {
+      layout: "compact",
+      autoRead: false,
+      unread: true,
+      reverse: true,
+    } as const;
+    savePreferences("Art", prefs);
+    expect(preferences(folderOf("feed:1", feeds))).toEqual(prefs);
+    expect(preferences(folderOf("folder:Art", feeds))).toEqual(prefs);
+    expect(preferences("Travel")).toEqual({
+      layout: "list",
+      autoRead: true,
+      reverse: false,
+      unread: false,
+    });
+    storage.set("folio:view", JSON.stringify("folder:Art"));
+    expect(lastView(feeds)).toBe("folder:Art");
+    expect(lastView([])).toBe("today");
+    storage.set("folio:folder:Art", "invalid");
+    expect(preferences("Art").autoRead).toBe(true);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("deep restoration leaves more than a viewport of compact rows to scroll into", () => {
+  expect(restoreLimit(-1)).toBe(40);
+  expect(restoreLimit(31)).toBe(80);
+  expect(restoreLimit(122)).toBe(200);
+});
+
+test("a story link can only resume the folder of an existing article", () => {
+  const data = { articles: [article(45, 3)], feeds, busy: false };
+  expect(folderStory("#story/45", data)).toEqual({
+    view: "folder:Travel",
+    id: 45,
+  });
+  expect(folderStory("#story/46", data)).toBeUndefined();
+  expect(folderStory("#story/45/extra", data)).toBeUndefined();
+});

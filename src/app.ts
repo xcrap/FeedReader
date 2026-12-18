@@ -3,9 +3,9 @@ import { bodyLimit } from "hono/body-limit";
 import type { Library } from "./db";
 import { auth, type GoogleFetch } from "./auth";
 import { exportOpml, fetchFeed, outlines } from "./parse";
-import { synchronizer } from "./sync";
+import { feedFailure, synchronizer } from "./sync";
+import { feedAddress, feedPreviews } from "./health";
 import { mediaStore } from "./media";
-import { webUrl } from "./network";
 
 const text = (x: unknown, max = 80) =>
   typeof x === "string" ? x.trim().slice(0, max) : "";
@@ -14,10 +14,12 @@ export function reader(
   lib: Library,
   env: Record<string, string | undefined> = process.env,
   transport?: GoogleFetch,
+  loadFeed = fetchFeed,
 ) {
   const app = new Hono();
   const { db } = lib,
-    sync = synchronizer(lib),
+    sync = synchronizer(lib, loadFeed),
+    previews = feedPreviews(lib),
     media = mediaStore(lib);
   const run = (ids?: number[]) =>
     sync
@@ -55,10 +57,10 @@ export function reader(
     }),
   );
   app.get("/api/articles/:id", (c) => {
-    const article = db
-      .query("SELECT body FROM articles WHERE id=?")
-      .get(Number(c.req.param("id")));
-    return article ? c.json(article) : c.notFound();
+    const article = media.article(Number(c.req.param("id")));
+    if (!article) return c.notFound();
+    const { body, embeddedCover } = article;
+    return c.json({ body, embeddedCover });
   });
   app.get("/api/images/:id", (c) => {
     const article = db
@@ -67,6 +69,12 @@ export function reader(
       )
       .get(Number(c.req.param("id")));
     return article?.image ? media.cached(article.image) : c.notFound();
+  });
+  app.get("/api/images/:id/:key", (c) => {
+    const { id, key } = c.req.param();
+    if (!/^[0-9a-z]{1,13}$/.test(key)) return c.notFound();
+    const url = media.article(Number(id))?.sources.get(key);
+    return url ? media.cached(url) : c.notFound();
   });
   app.get("/api/icons/:id", (c) => {
     const feed = lib.feed(Number(c.req.param("id")));
@@ -123,15 +131,16 @@ export function reader(
   });
   app.post("/api/feeds", async (c) => {
     const input = await c.req.json();
-    const url = webUrl(
-      /^https?:\/\//i.test(input.url)
-        ? input.url
-        : "https://" + text(input.url, 2000),
-    );
+    const url = feedAddress(input?.url);
     if (!url) return c.json({ error: "Enter a web address." }, 400);
+    let data;
     try {
-      const data = await fetchFeed(url);
-      const [id] = lib.subscribe([
+      data = await loadFeed(url);
+    } catch (error) {
+      return c.json({ error: feedFailure(error) }, 422);
+    }
+    const id = db.transaction(() => {
+      const [created] = lib.subscribe([
         {
           title: data.title.slice(0, 200),
           url: data.url,
@@ -139,43 +148,80 @@ export function reader(
           folder: text(input.folder) || "Unsorted",
         },
       ]);
-      if (!id)
-        return c.json({ error: "Already subscribed to this feed." }, 409);
-      lib.saveFeed(id, data);
-      return c.json({ id });
-    } catch {
-      return c.json(
-        { error: "No accessible feed found. Try a direct RSS or Atom URL." },
-        422,
-      );
+      if (created) lib.saveFeed(created, data);
+      return created;
+    })();
+    if (!id) return c.json({ error: "Already subscribed to this feed." }, 409);
+    return c.json({ id });
+  });
+  app.post("/api/feeds/retry", async (c) => {
+    const input = await c.req.json();
+    if (!input || typeof input !== "object" || Array.isArray(input))
+      return c.json({ error: "Invalid retry request." }, 400);
+    const { id } = input;
+    if (id !== undefined && (!Number.isSafeInteger(id) || !lib.feed(id)))
+      return c.json({ error: "Feed not found." }, 404);
+    const ids =
+      id !== undefined
+        ? [id]
+        : lib
+            .feeds()
+            .filter((f) => f.error)
+            .map((f) => f.id);
+    if (ids.length) void run(ids);
+    return c.json({ count: ids.length });
+  });
+  app.post("/api/feeds/:id/preview", async (c) => {
+    const id = Number(c.req.param("id"));
+    const original = lib.feed(id)?.url;
+    if (!original) return c.notFound();
+    const input = await c.req.json();
+    const requested = feedAddress(input?.url);
+    if (!requested) return c.json({ error: "Enter a web address." }, 400);
+    let data;
+    try {
+      data = await loadFeed(requested);
+    } catch (error) {
+      return c.json({ error: feedFailure(error) }, 422);
     }
+    if (lib.feed(id)?.url !== original)
+      return c.json(
+        { error: "This feed changed. Reopen it and try again." },
+        409,
+      );
+    if (previews.taken(id, data.url))
+      return c.json({ error: "Already subscribed to this feed." }, 409);
+    return c.json(previews.remember({ id, original, requested, data }));
   });
   app.patch("/api/feeds/:id", async (c) => {
+    const input = await c.req.json();
     const id = Number(c.req.param("id")),
       old = lib.feed(id);
     if (!old) return c.notFound();
-    const input = await c.req.json(),
-      title = text(input.title, 200),
-      folder = text(input.folder),
-      url = webUrl(input.url);
+    const title = text(input?.title, 200),
+      folder = text(input?.folder),
+      url = input?.url === undefined ? old.url : feedAddress(input.url);
     if (!title || !folder || !url)
       return c.json({ error: "Complete all fields." }, 400);
-    if (url !== old.url || old.error) {
-      try {
-        const data = await fetchFeed(url);
-        lib.saveFeed(id, data);
-      } catch {
-        return c.json(
-          { error: "Unable to connect. Check the URL and try again." },
-          422,
-        );
-      }
-    }
-    db.query("UPDATE feeds SET title=?,folder=? WHERE id=?").run(
-      title,
-      folder,
-      id,
-    );
+    const replacing = url !== old.url || input.preview !== undefined;
+    const data = replacing
+      ? previews.consume(input.preview, id, old.url, url)
+      : undefined;
+    if (replacing && !data)
+      return c.json(
+        { error: "Preview the new address again before saving." },
+        409,
+      );
+    if (data && previews.taken(id, data.url))
+      return c.json({ error: "Already subscribed to this feed." }, 409);
+    db.transaction(() => {
+      if (data) lib.saveFeed(id, data);
+      db.query("UPDATE feeds SET title=?,folder=? WHERE id=?").run(
+        title,
+        folder,
+        id,
+      );
+    })();
     return c.json({ ok: true });
   });
   app.delete("/api/feeds/:id", (c) => {

@@ -6,20 +6,26 @@ Folio is a personal RSS and Atom reader built with Bun, TypeScript, React and SQ
 
 Today brings together articles published since midnight in your browser's time zone. Highlights picks a recent illustrated story from each of several sources. Use the arrows to cycle through them. All articles includes older posts.
 
-Choose list, grid or compact view. Open an article to read the content provided by its publisher. Some feeds provide only a summary. Read original opens the publisher's page. Bookmarks, reading history and unread status persist in SQLite.
+Choose list, grid or compact view. More articles appear automatically as you approach the end. On your next visit, Folio reopens the last collection at the same article. Click the current folder again to jump to the beginning.
+
+Open **Folder preferences** beside a folder title to choose its layout, sort order, unread filter and whether scrolling marks stories as read. These settings apply to the folder and its individual feeds. Preferences and scroll positions stay in this browser.
+
+New articles wait behind a small notice while you read. Select the notice to go to the first arrival in your chosen order. Search stays within the current collection. For a library wide search, select **All articles** first.
+
+Open an article to read its publisher's text and inline photos. Some feeds provide only a summary. Read original opens the publisher's page. If loading fails, use Retry. Folio adds the article to reading history once it loads. Bookmarks, reading history and unread status persist in SQLite.
 
 Scrolling a story completely past the top marks it as read. Only stories you open appear in Recently read. With Unread only enabled, stories you scroll past stay in place until you change views or reset the filter.
 
 Click the number beside a folder or an individual feed to mark its unread stories as read. This works from any view. Undo restores the previous unread items.
 
-| Shortcut                  | Action                                   |
-| :------------------------ | :--------------------------------------- |
-| Command K, Control K or / | Search titles, sources and excerpts      |
-| J                         | Open the first story or move to the next |
-| K                         | Move to the previous story               |
-| S                         | Toggle the bookmark in the reader        |
-| M                         | Toggle read status in the reader         |
-| Escape                    | Close the current dialog                 |
+| Shortcut                  | Action                                           |
+| :------------------------ | :----------------------------------------------- |
+| Command K, Control K or / | Search titles, sources and excerpts              |
+| J                         | Open the first visible story or move to the next |
+| K                         | Move to the previous story                       |
+| S                         | Toggle the bookmark in the reader                |
+| M                         | Toggle read status in the reader                 |
+| Escape                    | Close the current dialog                         |
 
 ## Setup
 
@@ -58,6 +64,8 @@ Open [localhost:3999](http://localhost:3999). Rebuild after editing the interfac
 ## Subscriptions
 
 Select **Add feed** and enter a site or direct feed address. Choose an existing folder or enter a new name. In **Settings**, select a subscription to rename it, change its address, move it or remove it. Removal deletes that feed's articles and bookmarks.
+
+Use **Settings** and select **Unavailable** to see failed sources, reasons and the last successful check when known. Retry one source or all failed feeds. You can rename and move a source while it is offline. When changing its address, preview the new feed before saving. Folio keeps bookmarks and reading history with that subscription.
 
 Import or export subscriptions in OPML from Settings. For an initial import from disk, run `bun run import /path/to/subscriptions.opml`. The importer keeps one folder per unique address and skips duplicates. OPML carries subscriptions only. To back up articles and reading history, use the SQLite backup command on `data/library.sqlite` and protect the resulting file.
 

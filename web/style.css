@@ -437,12 +437,15 @@ header {
   align-items: baseline;
 }
 .heading h1 {
+  flex-shrink: 0;
+  max-width: 100%;
   font-size: clamp(30px, 2.4vw, 40px);
   font-weight: 645;
   line-height: 1.22;
   letter-spacing: -0.046em;
 }
 .heading span {
+  display: block;
   color: var(--dim);
   font-size: 14px;
   white-space: nowrap;
@@ -818,9 +821,49 @@ h3 button:active:not(:disabled) {
   font-weight: 540;
   -webkit-line-clamp: 1;
 }
-.more {
-  margin: 28px auto;
+.timeline-end {
+  height: 1px;
+}
+.arrivals {
+  position: sticky;
+  top: calc(100dvh - 74px);
+  height: 0;
   display: flex;
+  justify-content: center;
+  z-index: 4;
+}
+.workspace:has(.toast) .arrivals {
+  top: calc(100dvh - 130px);
+}
+.arrivals + .content {
+  padding-bottom: 90px;
+}
+.arrivals .button {
+  border-radius: 20px;
+  box-shadow: 0 3px 20px #0007;
+  padding-inline: 16px;
+}
+.preferences p {
+  color: var(--dim);
+  margin-bottom: 18px;
+  overflow-wrap: anywhere;
+}
+.preferences strong {
+  color: var(--fg);
+  font-weight: 560;
+}
+.preference {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 51px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  width: 100%;
+  color: var(--fg);
+}
+.preferences .form-actions {
+  margin-top: 18px;
 }
 /* Reader and library dialogs */
 dialog {
@@ -998,15 +1041,6 @@ dialog::backdrop {
   margin: 15px 0 24px;
   text-wrap: pretty;
   overflow-wrap: anywhere;
-}
-.reading .picture {
-  aspect-ratio: 1.8;
-  border-radius: 12px;
-  margin-bottom: 27px;
-}
-.reading .picture img {
-  object-fit: contain;
-  background: #101112;
 }
 .prose {
   font-size: 18px;
@@ -1411,14 +1445,34 @@ dialog::backdrop {
   }
 }
 @media (max-width: 365px) {
+  .latest {
+    gap: 4px;
+  }
+  .latest h2 {
+    font-size: 15px;
+  }
+  .filters,
+  .unread {
+    gap: 3px;
+  }
   .filters > .icon {
-    display: none;
+    width: 28px;
   }
   .layout {
     gap: 0;
   }
-  .tools .icon:has(.lucide-refresh-cw) {
-    display: none;
+  .layout .icon {
+    width: 24px;
+  }
+  .tools .icon,
+  .mark {
+    width: 31px;
+  }
+  .tools {
+    gap: 0;
+  }
+  .heading h1 {
+    font-size: 23px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

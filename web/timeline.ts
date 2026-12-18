@@ -1,0 +1,283 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import type { Article, Feed, Library } from "./common";
+
+export type Preferences = {
+  layout: "list" | "grid" | "compact";
+  reverse: boolean;
+  unread: boolean;
+  autoRead: boolean;
+};
+
+function read<T>(key: string, fallback: T): T {
+  try {
+    return (
+      JSON.parse(localStorage.getItem("folio:" + key) || "null") ?? fallback
+    );
+  } catch {
+    return fallback;
+  }
+}
+function store(key: string, value: unknown) {
+  try {
+    localStorage.setItem("folio:" + key, JSON.stringify(value));
+  } catch {
+    // Browsers can disable site storage. Reading should still work.
+  }
+}
+export function preferences(folder: string): Preferences {
+  let layout = "list";
+  try {
+    layout = localStorage.getItem("layout") || layout;
+  } catch {}
+  const prefs = folder
+    ? read<Partial<Preferences>>("folder:" + folder, {})
+    : {};
+  const view = prefs.layout || layout;
+  return {
+    layout: view === "grid" || view === "compact" ? view : "list",
+    reverse: prefs.reverse === true,
+    unread: prefs.unread === true,
+    autoRead: prefs.autoRead !== false,
+  };
+}
+export function savePreferences(folder: string, prefs: Preferences) {
+  if (folder) store("folder:" + folder, prefs);
+  else {
+    try {
+      localStorage.setItem("layout", prefs.layout);
+    } catch {}
+  }
+}
+export function folderOf(view: string, feeds: Feed[]) {
+  if (view.startsWith("folder:")) return view.slice(7);
+  if (view.startsWith("feed:"))
+    return feeds.find((f) => "feed:" + f.id === view)?.folder || "";
+  return "";
+}
+export function lastView(feeds: Feed[]) {
+  const view = read("view", "today");
+  if (
+    ["today", "all", "saved", "history"].includes(view) ||
+    feeds.some((f) => "feed:" + f.id === view || "folder:" + f.folder === view)
+  )
+    return view;
+  return "today";
+}
+
+// Fragment links can resume a folder in another tab without sending reading
+// positions to the server. Resolve the ID only inside the signed-in library.
+export function folderStory(hash: string, library: Library) {
+  const match = /^#story\/(\d+)$/.exec(hash);
+  if (!match) return;
+  const article = library.articles.find((a) => a.id === Number(match[1]));
+  const feed = article && library.feeds.find((f) => f.id === article.feedId);
+  if (article && feed) return { view: "folder:" + feed.folder, id: article.id };
+}
+
+// Search and bulk actions always operate on the same collection.
+export function selection(
+  articles: Article[],
+  feeds: Map<number, Feed>,
+  view: string,
+  midnight: number,
+  query: string,
+) {
+  const within = articles.filter((a) => {
+    if (view === "today") return a.published >= midnight;
+    if (view === "saved") return !!a.saved;
+    if (view === "history") return !!a.opened;
+    if (view.startsWith("folder:"))
+      return feeds.get(a.feedId)?.folder === view.slice(7);
+    if (view.startsWith("feed:")) return a.feedId === Number(view.slice(5));
+    return view === "all";
+  });
+  if (view === "saved") within.sort((a, b) => b.saved - a.saved);
+  if (view === "history") within.sort((a, b) => b.opened - a.opened);
+  return query
+    ? within.filter((a) =>
+        [a.title, a.snippet, feeds.get(a.feedId)?.title]
+          .join(" ")
+          .toLowerCase()
+          .includes(query),
+      )
+    : within;
+}
+export type Snapshot = Library & { pending: Set<number> };
+export function mergeLibrary(
+  before: Snapshot,
+  after: Library,
+  reveal: boolean,
+): Snapshot {
+  const pending = new Set<number>();
+  if (!reveal && before.articles.length) {
+    const visible = new Set(
+      before.articles.filter((a) => !before.pending.has(a.id)).map((a) => a.id),
+    );
+    for (const { id } of after.articles) if (!visible.has(id)) pending.add(id);
+  }
+  return { ...after, pending };
+}
+
+export const batchSize = 40;
+type Position = {
+  top: number;
+  id?: number;
+  offset?: number;
+  next?: number;
+  slide?: number;
+};
+export function anchorIndex(position: Position, order: number[]) {
+  const index = position.id ? order.indexOf(position.id) : -1;
+  return index < 0 && position.next ? order.indexOf(position.next) : index;
+}
+// Leave at least one full batch below the anchor. Near the end of the
+// rendered list the browser would otherwise clamp the requested scroll offset.
+export function restoreLimit(index: number) {
+  return index < 0
+    ? batchSize
+    : (Math.floor(index / batchSize) + 2) * batchSize;
+}
+export function visibleStory(root: HTMLElement) {
+  const rows = root.getElementsByTagName("article");
+  const edge = root.getBoundingClientRect().top;
+  let low = 0,
+    high = rows.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (rows[mid]!.getBoundingClientRect().bottom <= edge) low = mid + 1;
+    else high = mid;
+  }
+  return rows[low];
+}
+function position(root: HTMLElement, slide: number): Position {
+  const top = root.scrollTop;
+  const row = top > 0 && visibleStory(root);
+  if (!row) return { top, slide };
+  return {
+    top,
+    slide,
+    id: Number(row.dataset.articleId),
+    offset: row.getBoundingClientRect().top - root.getBoundingClientRect().top,
+    next:
+      Number(row.nextElementSibling?.getAttribute("data-article-id")) ||
+      undefined,
+  };
+}
+
+export function useTimeline(
+  view: string,
+  query: string,
+  unread: boolean,
+  reverse: boolean,
+  order: number[],
+  storyCount: number,
+  slide: number,
+  setSlide: (n: number) => void,
+  midnight: number,
+) {
+  const page = useRef<HTMLElement>(null);
+  const end = useRef<HTMLDivElement>(null);
+  const lastTop = useRef(0);
+  const [limit, setLimit] = useState(batchSize);
+  const restore = useRef<Position | null>(null);
+  const restoringReader = useRef(false);
+  const key =
+    "position:" +
+    JSON.stringify([view, unread, reverse, view === "today" ? midnight : 0]);
+  const hasMore = storyCount > limit;
+  function remember() {
+    if (!view || query || !page.current || restore.current) return;
+    store(key, position(page.current, slide));
+  }
+  function jump(id?: number, fromReader = false) {
+    restore.current = { top: 0, id, offset: 16 };
+    restoringReader.current = fromReader;
+  }
+
+  useLayoutEffect(() => {
+    if (!view) return;
+    store("view", view);
+    const linked = /^#story\/(\d+)$/.exec(location.hash);
+    const id = Number(linked?.[1]);
+    const target: Position = query
+      ? { top: 0 }
+      : linked && order.includes(id)
+        ? { top: 0, id, offset: 16 }
+        : read<Position>(key, { top: 0 });
+    if (linked)
+      history.replaceState(null, "", location.pathname + location.search);
+    restore.current = target;
+    setSlide(target.slide || 0);
+    const index = anchorIndex(target, order);
+    setLimit(restoreLimit(index));
+  }, [key, query]);
+
+  // Expand far enough to mount the saved row before measuring it. A programmatic
+  // jump must never mark the rows above the destination as read.
+  useLayoutEffect(() => {
+    const root = page.current,
+      target = restore.current;
+    if (!root || !target) return;
+    const index = anchorIndex(target, order);
+    if (slide !== (target.slide || 0) && target.slide !== undefined) return;
+    if (restoreLimit(index) > limit && limit < storyCount) {
+      setLimit(restoreLimit(index));
+      return;
+    }
+    const row =
+      index >= 0 ? root.getElementsByTagName("article")[index] : undefined;
+    if (row) {
+      const rect = row.getBoundingClientRect(),
+        bounds = root.getBoundingClientRect();
+      if (
+        !restoringReader.current ||
+        rect.top < bounds.top ||
+        rect.bottom > bounds.bottom
+      ) {
+        const offset =
+          order[index] === target.id
+            ? Math.max(target.offset ?? 0, 1 - rect.height)
+            : 0;
+        root.scrollTop += rect.top - bounds.top - offset;
+      }
+    } else if (!restoringReader.current) {
+      root.scrollTop = target.id ? 0 : target.top;
+    }
+    restoringReader.current = false;
+    restore.current = null;
+    lastTop.current = root.scrollTop;
+  });
+
+  useLayoutEffect(() => {
+    const root = page.current;
+    if (!root || !view || query) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule() {
+      clearTimeout(timer);
+      timer = setTimeout(remember, 160);
+    }
+    root.addEventListener("scroll", schedule);
+    window.addEventListener("pagehide", remember);
+    return () => {
+      clearTimeout(timer);
+      root.removeEventListener("scroll", schedule);
+      window.removeEventListener("pagehide", remember);
+    };
+  }, [key, query, slide]);
+
+  useLayoutEffect(() => {
+    const root = page.current,
+      target = end.current;
+    if (!root || !target || !hasMore) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting && target === end.current)
+          setLimit((n) => (n === limit ? n + batchSize : n));
+      },
+      { root, rootMargin: "0px 0px 900px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [limit, hasMore, key, query]);
+  return { page, end, lastTop, limit, jump, remember };
+}

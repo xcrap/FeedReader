@@ -13,7 +13,9 @@ import {
   Building2,
   Camera,
   CheckCheck,
-  ChevronDown,
+  ArrowUp,
+  ArrowDown,
+  SlidersHorizontal,
   ChevronLeft,
   ChevronRight,
   Clock3,
@@ -22,15 +24,12 @@ import {
   Globe2,
   Images,
   Inbox,
-  LayoutGrid,
   Lightbulb,
-  List,
   Menu,
   PanelLeft,
   PenTool,
   Plus,
   RefreshCw,
-  Rows3,
   Rss,
   Search,
   Settings2,
@@ -51,7 +50,22 @@ import {
   type Feed,
   type Library,
 } from "./common";
+import { articleQueue } from "./writes";
 import { crossedUnread, groupUnread } from "./read";
+import { FolderPreferences, Layout } from "./Preferences";
+import {
+  folderOf,
+  folderStory,
+  lastView,
+  mergeLibrary,
+  preferences,
+  savePreferences,
+  selection,
+  useTimeline,
+  visibleStory,
+  type Preferences,
+  type Snapshot,
+} from "./timeline";
 import Manage from "./Manage";
 import { Reader, Story } from "./Stories";
 import Login from "./Login";
@@ -116,7 +130,8 @@ function App() {
   return user.email ? <Workspace user={user} /> : <Login />;
 }
 function Workspace({ user }: { user: User }) {
-  const [data, setData] = useState<Library>({
+  const [data, setData] = useState<Snapshot>({
+    pending: new Set(),
     articles: [],
     feeds: [],
     busy: false,
@@ -126,11 +141,9 @@ function Workspace({ user }: { user: User }) {
   const [view, setView] = useState("today"),
     [query, setQuery] = useState(""),
     [expanded, setExpanded] = useState<string[]>([]);
-  const [layout, setLayout] = useState(
-      localStorage.getItem("layout") || "list",
-    ),
-    [reverse, setReverse] = useState(false),
-    [unread, setUnread] = useState(false);
+  const [prefs, setPrefs] = useState(() => preferences(""));
+  const { layout, reverse, unread, autoRead } = prefs;
+  const [editingPrefs, setEditingPrefs] = useState(false);
   const [panel, setPanel] = useState<"settings" | "add" | Feed | null>(null);
   const [notice, setNotice] = useState<{
     message: string;
@@ -138,60 +151,88 @@ function Workspace({ user }: { user: User }) {
   }>();
   const [collapsed, setCollapsed] = useState(false),
     [drawer, setDrawer] = useState(false);
-  const [limit, setLimit] = useState(40),
-    [slide, setSlide] = useState(0);
+  const [slide, setSlide] = useState(0);
   const [reading, setReading] = useState<{ id: number; order: number[] }>();
   const [now, setNow] = useState(Date.now);
   const width = useWide(),
     isMobile = width < 880;
-  const page = useRef<HTMLDivElement>(null),
-    search = useRef<HTMLInputElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const version = useRef(0);
-  const lastTop = useRef(0);
+  const initialized = useRef(false);
   const manualUnread = useRef(new Set<number>());
   const [passed, setPassed] = useState<Set<number>>(() => new Set());
-  const queuedRead = useRef<number[] | null>(null);
-  const writeQueue = useRef(Promise.resolve());
-  async function load() {
+  const [writes] = useState(() =>
+    articleQueue(
+      (change) => api("articles", "PATCH", change),
+      () => {
+        setNotice({ message: "Could not save. Please try again." });
+        void load();
+      },
+    ),
+  );
+  const loading = useRef(false);
+  async function load(target?: string, polling = false) {
+    if (polling && loading.current) return;
     const current = ++version.current;
-    await writeQueue.current;
+    await writes.done();
     if (current !== version.current) return;
     try {
+      loading.current = true;
       const response = await api<Library>("library");
       if (current === version.current) {
-        setData(response);
+        const reveal = !initialized.current || !!target;
+        if (reveal) {
+          const start =
+            target ||
+            folderStory(location.hash, response)?.view ||
+            lastView(response.feeds);
+          setView(start);
+          setQuery("");
+          const parent = folderOf(start, response.feeds);
+          setPrefs(preferences(parent));
+          if (start.startsWith("feed:") && parent)
+            setExpanded((prev) => Array.from(new Set([...prev, parent])));
+          initialized.current = true;
+        }
+        setData((prev) => mergeLibrary(prev, response, reveal));
+        setReading((reader) => {
+          if (!reader) return reader;
+          const remaining = new Set(response.articles.map((a) => a.id));
+          return remaining.has(reader.id)
+            ? {
+                ...reader,
+                order: reader.order.filter((id) => remaining.has(id)),
+              }
+            : undefined;
+        });
         setError(false);
         setFirst(false);
         setNow(Date.now());
       }
     } catch {
-      setError(true);
+      if (current === version.current) setError(true);
+    } finally {
+      loading.current = false;
     }
   }
   useEffect(() => {
+    writes.resume();
     void load();
-    // A navigation can interrupt a fast scroll before the next batch starts.
-    function flushReads() {
-      const ids = queuedRead.current;
-      if (!ids?.length) return;
-      queuedRead.current = null;
-      void api("articles", "PATCH", {
-        ids: ids.splice(0),
-        action: "read",
-      }).catch(() => {});
+    window.addEventListener("pagehide", writes.leaving);
+    function resume() {
+      if (!document.hidden) void load(undefined, true);
     }
-    window.addEventListener("pagehide", flushReads);
-    const timer = setInterval(() => {
-      if (!document.hidden) void load();
-    }, 60000);
+    const timer = setInterval(resume, 60000);
+    document.addEventListener("visibilitychange", resume);
     return () => {
       clearInterval(timer);
-      window.removeEventListener("pagehide", flushReads);
+      window.removeEventListener("pagehide", writes.leaving);
+      document.removeEventListener("visibilitychange", resume);
     };
   }, []);
   useEffect(() => {
     if (!data.busy) return;
-    const timer = setInterval(load, 2200);
+    const timer = setInterval(() => void load(undefined, true), 2200);
     return () => clearInterval(timer);
   }, [data.busy]);
   useEffect(() => {
@@ -202,27 +243,7 @@ function Workspace({ user }: { user: User }) {
   useLayoutEffect(() => {
     manualUnread.current.clear();
     setPassed(new Set());
-    setLimit(40);
-    setSlide(0);
-    page.current?.scrollTo(0, 0);
   }, [view, query, unread, reverse]);
-  // Navigation, layout changes and refreshes can move the feed without a scroll.
-  useLayoutEffect(() => {
-    lastTop.current = page.current?.scrollTop ?? 0;
-  }, [
-    view,
-    query,
-    unread,
-    reverse,
-    layout,
-    width,
-    collapsed,
-    data.feeds,
-    slide,
-    reading,
-    drawer,
-    panel,
-  ]);
   const { feeds, articles } = data;
   const feedsByID = new Map(feeds.map((f) => [f.id, f]));
   const folders = [...new Set(feeds.map((f) => f.folder))].sort((a, b) =>
@@ -233,12 +254,13 @@ function Workspace({ user }: { user: User }) {
     ? feedsByID.get(Number(view.slice(5)))
     : undefined;
   const searchTerm = query.trim().toLowerCase();
-  const title = searchTerm
-    ? "Search results"
-    : folder ||
-      currentFeed?.title ||
-      nav.find(([id]) => id === view)?.[1] ||
-      "All articles";
+  const scope =
+    folder ||
+    currentFeed?.title ||
+    nav.find(([id]) => id === view)?.[1] ||
+    "All articles";
+  const title = searchTerm ? "Search results" : scope;
+  const prefFolder = folder || currentFeed?.folder || "";
   const date = new Date(now),
     midnight = new Date(now).setHours(0, 0, 0, 0);
   const byFeed = groupUnread(articles);
@@ -248,23 +270,11 @@ function Workspace({ user }: { user: User }) {
     all: articles.filter((a) => !a.seen).length,
     saved: articles.filter((a) => a.saved).length,
   };
-  const subset = searchTerm
-    ? articles.filter((a) =>
-        (a.title + " " + a.snippet + " " + feedsByID.get(a.feedId)?.title)
-          .toLowerCase()
-          .includes(searchTerm),
-      )
-    : view === "today"
-      ? today
-      : view === "saved"
-        ? articles.filter((a) => a.saved).sort((a, b) => b.saved - a.saved)
-        : view === "history"
-          ? articles.filter((a) => a.opened).sort((a, b) => b.opened - a.opened)
-          : folder
-            ? articles.filter((a) => feedsByID.get(a.feedId)?.folder === folder)
-            : currentFeed
-              ? articles.filter((a) => a.feedId === currentFeed.id)
-              : articles;
+  const matching = selection(articles, feedsByID, view, midnight, searchTerm);
+  const subset = matching.filter((a) => !data.pending.has(a.id));
+  const arrivals = matching.filter(
+    (a) => data.pending.has(a.id) && (!unread || !a.seen),
+  );
   // Keep scrolled rows in place until the next visit so Unread only doesn't
   // shift the next article or replace a highlight while scrolling.
   const sorted = subset.filter((a) => !unread || !a.seen || passed.has(a.id));
@@ -299,19 +309,61 @@ function Workspace({ user }: { user: User }) {
       : [];
   const stories = sorted.filter((a) => !highlights.includes(a));
   const order = [...highlights, ...stories].map((a) => a.id);
+  const { page, end, lastTop, limit, jump, remember } = useTimeline(
+    first ? "" : view,
+    query,
+    unread,
+    reverse,
+    order,
+    stories.length,
+    slide,
+    setSlide,
+    midnight,
+  );
+  // A reflow or navigation can move the page without an intentional scroll.
+  useLayoutEffect(() => {
+    lastTop.current = page.current?.scrollTop ?? 0;
+  }, [
+    view,
+    query,
+    unread,
+    reverse,
+    layout,
+    width,
+    collapsed,
+    data.feeds,
+    slide,
+    reading,
+    drawer,
+    panel,
+    editingPrefs,
+  ]);
   const current = articles.find((a) => a.id === reading?.id);
   const readerIndex = reading ? reading.order.indexOf(reading.id) : -1;
   const hasUnread = subset.some((a) => !a.seen);
   const notify = (message: string, undo?: () => void) =>
     setNotice({ message, undo });
-  const goto = (target: string) => {
+  function reveal() {
+    const firstNew = reverse ? arrivals.at(-1) : arrivals[0];
+    jump(!reverse && firstNew === matching[0] ? undefined : firstNew?.id);
+    setData((prev) => ({ ...prev, pending: new Set() }));
+    setSlide(0);
+  }
+  function changePrefs(update: Partial<Preferences>) {
+    remember();
+    const next = { ...prefs, ...update };
+    savePreferences(prefFolder, next);
+    setPrefs(next);
+  }
+  function goto(target: string) {
+    remember();
+    if (view === target && !query) jump();
     setView(target);
     setQuery("");
     setDrawer(false);
-    setUnread(false);
-    setReverse(false);
-    page.current?.scrollTo(0, 0);
-  };
+    setPrefs(preferences(folderOf(target, feeds)));
+    setData((prev) => ({ ...prev, pending: new Set() }));
+  }
   const focusSearch = () => {
     if (isMobile) setDrawer(true);
     else setCollapsed(false);
@@ -346,28 +398,10 @@ function Workspace({ user }: { user: User }) {
             },
       ),
     }));
-    // Coalesce consecutive read updates while the previous write is in flight.
-    // Keep explicit actions like Undo in order with the automatic updates.
-    if (action === "read" && queuedRead.current) {
-      queuedRead.current.push(...ids);
-      return;
-    }
-    const batch = ids.slice();
-    queuedRead.current = action === "read" ? batch : null;
-    writeQueue.current = writeQueue.current.then(async () => {
-      if (!batch.length) return;
-      if (queuedRead.current === batch) queuedRead.current = null;
-      try {
-        await api("articles", "PATCH", { ids: batch, action });
-      } catch {
-        notify("Could not save. Please try again.");
-        void load();
-      }
-    });
+    writes.add(ids, action);
   }
   const open = (id: number, ids = order) => {
     setReading({ id, order: ids });
-    void act([id], "open");
   };
   function skip(dir: number) {
     const id = reading?.order[readerIndex + dir];
@@ -390,10 +424,12 @@ function Workspace({ user }: { user: User }) {
     const distance = top - lastTop.current;
     lastTop.current = top;
     if (
+      !autoRead ||
       distance <= 0 ||
       reading ||
       (isMobile && drawer) ||
       panel ||
+      editingPrefs ||
       document.hidden
     )
       return;
@@ -436,7 +472,7 @@ function Workspace({ user }: { user: User }) {
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (panel) return;
+      if (panel || editingPrefs) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "k" && !current) {
         e.preventDefault();
         focusSearch();
@@ -465,7 +501,10 @@ function Workspace({ user }: { user: User }) {
           void act([current.id], current.saved ? "unsave" : "save");
         if (e.key === "m")
           void act([current.id], current.seen ? "unread" : "read");
-      } else if (e.key === "j" && order[0]) open(order[0]);
+      } else if (e.key === "j" && order[0] && page.current && !drawer) {
+        const firstVisible = visibleStory(page.current);
+        open(Number(firstVisible?.dataset.articleId) || order[0]);
+      }
     }
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -485,14 +524,14 @@ function Workspace({ user }: { user: User }) {
       <div className="search">
         <Search />
         <input
-          placeholder="Search"
+          placeholder={"Search " + scope}
           aria-label="Search articles"
           type="search"
           ref={search}
           value={query}
           onChange={(e) => {
+            remember();
             setQuery(e.target.value);
-            setUnread(false);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -647,6 +686,15 @@ function Workspace({ user }: { user: User }) {
         aria-label={title}
         onScroll={trackScroll}
       >
+        {!!arrivals.length && (
+          <div className="arrivals" role="status">
+            <button className="button primary" onClick={reveal}>
+              {reverse ? <ArrowDown /> : <ArrowUp />}
+              {arrivals.length} new{" "}
+              {arrivals.length === 1 ? "article" : "articles"}
+            </button>
+          </div>
+        )}
         <div className="content">
           <header>
             {(isMobile || collapsed) && (
@@ -661,10 +709,11 @@ function Workspace({ user }: { user: User }) {
             )}
             <div className="heading">
               <h1 className="truncate">{title}</h1>
-              <span>
+              <span className="truncate">
                 {searchTerm
-                  ? subset.length +
-                    (subset.length === 1 ? " article" : " articles")
+                  ? sorted.length +
+                    (sorted.length === 1 ? " result in " : " results in ") +
+                    scope
                   : view === "today"
                     ? dateText
                     : currentFeed?.error ||
@@ -686,6 +735,14 @@ function Workspace({ user }: { user: User }) {
                     <Settings2 />
                   </IconButton>
                 )
+              )}
+              {folder && !searchTerm && (
+                <IconButton
+                  label="Folder preferences"
+                  onClick={() => setEditingPrefs(true)}
+                >
+                  <SlidersHorizontal />
+                </IconButton>
               )}
               {isMobile && !query && (
                 <IconButton label="Search articles" onClick={focusSearch}>
@@ -714,7 +771,7 @@ function Workspace({ user }: { user: User }) {
             </div>
           </header>
           {error && (
-            <button className="button" onClick={load}>
+            <button className="button" onClick={() => void load()}>
               Connection lost. Retry
             </button>
           )}
@@ -775,14 +832,14 @@ function Workspace({ user }: { user: User }) {
                       className="unread"
                       role="switch"
                       aria-checked={unread}
-                      onClick={() => setUnread(!unread)}
+                      onClick={() => changePrefs({ unread: !unread })}
                     >
                       <span />
                       Unread only
                     </button>
                     <IconButton
                       label={reverse ? "Newest first" : "Oldest first"}
-                      onClick={() => setReverse(!reverse)}
+                      onClick={() => changePrefs({ reverse: !reverse })}
                     >
                       {reverse ? (
                         <ArrowUpWideNarrow />
@@ -790,27 +847,10 @@ function Workspace({ user }: { user: User }) {
                         <ArrowDownWideNarrow />
                       )}
                     </IconButton>
-                    <div className="layout">
-                      {(
-                        [
-                          ["list", "List", List],
-                          ["grid", "Grid", LayoutGrid],
-                          ["compact", "Compact", Rows3],
-                        ] as const
-                      ).map(([key, title, Icon]) => (
-                        <IconButton
-                          key={key}
-                          label={title + " view"}
-                          aria-pressed={layout === key}
-                          onClick={() => {
-                            localStorage.setItem("layout", key);
-                            setLayout(key);
-                          }}
-                        >
-                          <Icon />
-                        </IconButton>
-                      ))}
-                    </div>
+                    <Layout
+                      layout={layout}
+                      change={(layout) => changePrefs({ layout })}
+                    />
                   </div>
                 </div>
                 <div className={"stories " + layout}>
@@ -842,7 +882,9 @@ function Workspace({ user }: { user: User }) {
                         Add feed
                       </button>
                     ) : unread ? (
-                      <button onClick={() => setUnread(false)}>Show all</button>
+                      <button onClick={() => changePrefs({ unread: false })}>
+                        Show all
+                      </button>
                     ) : currentFeed?.error ? (
                       <button onClick={() => setPanel(currentFeed)}>
                         Edit feed
@@ -855,22 +897,26 @@ function Workspace({ user }: { user: User }) {
                   </div>
                 )}
                 {limit < stories.length && (
-                  <button
-                    className="button more"
-                    onClick={() => setLimit(limit + 40)}
-                  >
-                    Load more
-                    <ChevronDown />
-                  </button>
+                  <div ref={end} className="timeline-end" aria-hidden="true" />
                 )}
               </section>
             </>
           )}
         </div>
       </main>
+      {editingPrefs && (
+        <FolderPreferences
+          prefs={prefs}
+          folder={folder}
+          change={changePrefs}
+          close={() => setEditingPrefs(false)}
+        />
+      )}
       {panel && (
         <Manage
           panel={panel}
+          syncing={data.busy}
+          reload={() => void load()}
           folder={folder}
           feeds={feeds}
           email={user.email}
@@ -878,8 +924,9 @@ function Workspace({ user }: { user: User }) {
           close={() => setPanel(null)}
           changed={(id) => {
             setPanel(null);
-            goto(id ? "feed:" + id : "all");
-            void load();
+            setDrawer(false);
+            remember();
+            void load(id ? "feed:" + id : "all");
           }}
         />
       )}
@@ -888,7 +935,14 @@ function Workspace({ user }: { user: User }) {
           article={current}
           feed={feedsByID.get(current.feedId)!}
           act={(action) => void act([current.id], action)}
-          close={() => setReading(undefined)}
+          onLoaded={(id) => {
+            if (unread) setPassed((prev) => new Set([...prev, id]));
+            act([id], "open");
+          }}
+          close={() => {
+            jump(current.id, true);
+            setReading(undefined);
+          }}
           prev={readerIndex > 0 ? () => skip(-1) : undefined}
           next={
             readerIndex < reading.order.length - 1 ? () => skip(1) : undefined

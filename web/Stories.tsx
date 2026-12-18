@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useEffectEvent, useRef } from "react";
 import {
   Bookmark,
   Check,
@@ -22,6 +22,7 @@ import {
   type Feed,
   type Action,
 } from "./common";
+import "./reader.css";
 
 export type StoryProps = {
   article: Article;
@@ -38,6 +39,7 @@ export function Story({
 }: StoryProps & { featured?: boolean }) {
   return (
     <article
+      data-article-id={a.id}
       data-unread-id={a.seen ? undefined : a.id}
       className={(featured ? "feature" : "story") + (a.seen ? " seen" : "")}
     >
@@ -84,6 +86,74 @@ function Save({ article, act }: { article: Article; act: StoryProps["act"] }) {
   );
 }
 
+type ArticleBody = { body: string; embeddedCover: boolean };
+type ReaderContentProps = {
+  article: Article;
+  onLoaded: (id: number) => void;
+};
+
+function ReaderContent({ article: a, onLoaded }: ReaderContentProps) {
+  const [result, setResult] = useState<ArticleBody | "error" | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const reportLoaded = useEffectEvent(onLoaded);
+  useEffect(() => {
+    let active = true;
+    api<ArticleBody>("articles/" + a.id).then(
+      (response) => {
+        if (!active) return;
+        if (typeof response?.body !== "string") {
+          setResult("error");
+          return;
+        }
+        setResult(response);
+        reportLoaded(a.id);
+      },
+      () => {
+        if (active) setResult("error");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [a.id, attempt]);
+
+  if (result === null) return <Spinner />;
+  if (result === "error") {
+    return (
+      <div className="reader-error" role="alert">
+        <p>Couldn’t load this article.</p>
+        <button
+          className="button"
+          onClick={() => {
+            setResult(null);
+            setAttempt((n) => n + 1);
+          }}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+  const { body, embeddedCover } = result;
+  return (
+    <div
+      onErrorCapture={(event) => {
+        if (event.target instanceof HTMLImageElement)
+          event.target.hidden = true;
+      }}
+    >
+      {a.image && !embeddedCover && (
+        <img className="reader-cover" src={"/api/images/" + a.id} alt="" />
+      )}
+      {body && body.trim() !== "Comments" ? (
+        <div className="prose" dangerouslySetInnerHTML={{ __html: body }} />
+      ) : (
+        <p className="prose">{a.snippet}</p>
+      )}
+    </div>
+  );
+}
+
 export function Reader({
   article: a,
   feed,
@@ -91,31 +161,20 @@ export function Reader({
   close,
   prev,
   next,
-}: Omit<StoryProps, "open"> & {
-  close: () => void;
-  prev?: () => void;
-  next?: () => void;
-}) {
-  const [body, setBody] = useState<string | null>(null),
-    [copied, setCopied] = useState(false);
+  onLoaded,
+}: Omit<StoryProps, "open"> &
+  ReaderContentProps & {
+    close: () => void;
+    prev?: () => void;
+    next?: () => void;
+  }) {
+  const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    let live = true;
-    setBody(null);
     setCopied(false);
     setFailed(false);
     scroll.current?.scrollTo(0, 0);
-    api("articles/" + a.id)
-      .then((result) => {
-        if (live) setBody(result.body);
-      })
-      .catch(() => {
-        if (live) setBody("");
-      });
-    return () => {
-      live = false;
-    };
   }, [a.id]);
   return (
     <Modal title="Reader" className="reader" onClose={close}>
@@ -171,14 +230,7 @@ export function Reader({
         {failed && (
           <input readOnly value={a.link} onFocus={(e) => e.target.select()} />
         )}
-        {a.image && <Picture key={a.id} article={a} feed={feed} eager />}
-        {body === null ? (
-          <Spinner />
-        ) : body && body.trim() !== "Comments" ? (
-          <div className="prose" dangerouslySetInnerHTML={{ __html: body }} />
-        ) : (
-          <p className="prose">{a.snippet}</p>
-        )}
+        <ReaderContent key={a.id} article={a} onLoaded={onLoaded} />
         <a
           className="button primary"
           href={a.link}

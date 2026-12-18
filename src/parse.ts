@@ -53,8 +53,29 @@ export function exportOpml(feeds: Subscription[]) {
   return `<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>Folio subscriptions</title></head><body>${body.join("")}</body></opml>`;
 }
 
+export const photoLimit = 40;
+function photoUrl(base: string, ...sources: (string | undefined)[]) {
+  for (const source of sources) {
+    const url = webUrl(source, base);
+    if (
+      url &&
+      url.length <= 4096 &&
+      !/(?:^|[./])(?:pixel|tracker|gravatar|feedburner|1x1)(?:$|[./?])/i.test(
+        url,
+      )
+    )
+      return url;
+  }
+  return "";
+}
+
 function articleHtml(html: string, base: string) {
-  return sanitize(html.slice(0, 180_000), {
+  let photoCount = 0;
+  let firstImage = "";
+  const discard = () => ({ tagName: "span", attribs: {} });
+  const pixels = (value = "") =>
+    /^\d{1,5}(?:px)?$/i.test(value) ? Number.parseInt(value, 10) : NaN;
+  const body = sanitize(html.slice(0, 180_000), {
     allowedTags: [
       "p",
       "br",
@@ -72,23 +93,72 @@ function articleHtml(html: string, base: string) {
       "h3",
       "h4",
       "a",
+      "figure",
       "figcaption",
+      "folio-image",
     ],
-    allowedAttributes: { a: ["href", "target", "rel"] },
+    allowedAttributes: {
+      a: ["href", "target", "rel"],
+      "folio-image": ["data-url", "alt", "width", "height"],
+    },
     allowedSchemes: ["http", "https"],
     transformTags: {
       a: (_, a) => ({
         tagName: "a",
         attribs: {
-          href: webUrl(a.href, base),
+          href: webUrl(a.href, base, true),
           target: "_blank",
           rel: "noreferrer noopener",
         },
       }),
+      // Only our image transform may create these inert placeholders. URLs
+      // become authenticated local paths when a reader opens the article.
+      "folio-image": discard,
+      img: (_, a) => {
+        const width = pixels(a.width);
+        const height = pixels(a.height);
+        if (photoCount >= photoLimit || width <= 40 || height <= 40)
+          return discard();
+        const src = photoUrl(
+          base,
+          a["data-src"],
+          a["data-lazy-src"],
+          a.src,
+          (a["data-srcset"] || a.srcset)?.trim().split(/[\s,]/)[0],
+        );
+        if (!src) return discard();
+        firstImage ||= src;
+        photoCount++;
+        const attribs: Record<string, string> = {
+          "data-url": src,
+          alt: (a.alt || "").slice(0, 500),
+        };
+        if (width <= 12000 && height <= 12000) {
+          attribs.width = String(width);
+          attribs.height = String(height);
+        }
+        return { tagName: "folio-image", attribs };
+      },
     },
     exclusiveFilter: (frame) =>
       frame.tag === "a" && !frame.attribs.href ? "excludeTag" : false,
   }).trim();
+  return { body, firstImage };
+}
+
+// Only render and sanitize the entries that fit the per-feed retention window.
+// Look at dates before trimming. Some publishers send their oldest posts first.
+export const articleLimit = 300;
+
+function newest<T extends { published: number }>(entries: T[]) {
+  if (entries.length <= articleLimit) return entries;
+  entries.sort((a, b) => b.published - a.published);
+  if (entries[articleLimit - 1]!.published)
+    return entries.slice(0, articleLimit);
+  // With no dates we cannot infer direction. Sample both ends of the feed.
+  const dated = entries.findIndex((entry) => !entry.published);
+  const tail = Math.ceil((articleLimit - dated) / 2);
+  return [...entries.slice(0, articleLimit - tail), ...entries.slice(-tail)];
 }
 
 export function parseFeed(xml: string, base: string) {
@@ -105,22 +175,32 @@ export function parseFeed(xml: string, base: string) {
     ) || new URL(base).origin;
   const title =
     plain(channel.children("title").text()) || new URL(site).hostname;
-  const items = $("item, entry")
-    .slice(0, 80)
+  const now = Date.now();
+  const candidates = $("item, entry")
     .toArray()
     .flatMap((el) => {
       const item = $(el);
       const field = (key: string) => item.children(key).first().text().trim();
-      const link = webUrl(
+      const guid = field("guid") || field("id");
+      const href =
         item
           .children('link[rel="alternate"],link:not([rel])')
           .first()
-          .attr("href") ||
-          field("link") ||
-          field("guid"),
-        site,
-      );
+          .attr("href") || field("link");
+      // Opaque identifiers are not relative links.
+      const link = webUrl(href, site, true) || webUrl(guid, undefined, true);
       if (!link) return [];
+      const date = Date.parse(
+        field("pubDate") ||
+          field("published") ||
+          field("updated") ||
+          field("dc\\:date"),
+      );
+      const published = Number.isFinite(date) ? Math.min(date, now) : 0;
+      return [{ item, field, link, guid, published }];
+    });
+  const items = newest(candidates).map(
+    ({ item, field, link, guid, published }) => {
       const content = item.children("content");
       const html =
         field("content\\:encoded") ||
@@ -130,27 +210,18 @@ export function parseFeed(xml: string, base: string) {
         field("description") ||
         field("summary");
       const dom = load(html.slice(0, 180_000));
-      const img = dom("img")
-        .filter(
-          (_, e) =>
-            !/(pixel|tracker|gravatar|feedburner|1x1)/i.test(
-              dom(e).attr("src") || "",
-            ) && Number(dom(e).attr("width") ?? 100) > 40,
-        )
-        .first();
-      const image = webUrl(
+      const { body, firstImage } = articleHtml(html, link);
+      const image = photoUrl(
+        link,
         item
           .find(
             'media\\:content:not([medium="video"]):not([type^="video"]), enclosure[type^="image"]',
           )
           .first()
-          .attr("url") ||
-          img.attr("data-src") ||
-          img.attr("src") ||
-          item.find("media\\:thumbnail").first().attr("url"),
-        link,
+          .attr("url"),
+        firstImage,
+        item.find("media\\:thumbnail").first().attr("url"),
       );
-      const body = articleHtml(html, link);
       dom("script,style,noscript").remove();
       const snippet = dom
         .text()
@@ -162,25 +233,17 @@ export function parseFeed(xml: string, base: string) {
         plain(field("title")) ||
         snippet.slice(0, 100) ||
         new URL(link).hostname;
-      const published = Date.parse(
-        field("pubDate") ||
-          field("published") ||
-          field("updated") ||
-          field("dc\\:date"),
-      );
-      return [
-        {
-          title: name.slice(0, 450),
-          link,
-          body,
-          snippet: snippet === "Comments" ? "" : snippet,
-          image,
-          published: Number.isFinite(published)
-            ? Math.min(published, Date.now())
-            : 0,
-        },
-      ];
-    });
+      return {
+        title: name.slice(0, 450),
+        link,
+        guid,
+        body,
+        snippet: snippet === "Comments" ? "" : snippet,
+        image,
+        published,
+      };
+    },
+  );
   return { title, site, items, url: base };
 }
 

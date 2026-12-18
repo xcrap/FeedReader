@@ -1,6 +1,7 @@
 import sharp from "sharp";
 import { load } from "cheerio";
 import { download, webUrl } from "./network";
+import { photoLimit } from "./parse";
 import type { Library, Article, Feed } from "./db";
 import { pool } from "./sync";
 
@@ -30,10 +31,82 @@ async function preview(lib: Library, a: Article) {
   }
 }
 
-export function mediaStore(lib: Library) {
-  const active = new Map<string, Promise<Response>>();
+// Only publish local paths. The key identifies a specific image within this
+// article, so a feed refresh cannot silently swap photos under a cached URL.
+function inlinePhotos(id: number, body: string, cover: string) {
+  const sources = new Map<string, string>();
+  let embeddedCover = false;
+  if (!body.includes("<folio-image")) return { body, embeddedCover, sources };
+  const $ = load(body, {}, false);
+  $("folio-image").each((_, node) => {
+    const placeholder = $(node);
+    const url = webUrl(placeholder.attr("data-url"));
+    if (!url || sources.size >= photoLimit) {
+      placeholder.remove();
+      return;
+    }
+    const key = Bun.hash(url).toString(36);
+    sources.set(key, url);
+    if (url === cover) embeddedCover = true;
+    const image = $("<img>").attr({
+      src: `/api/images/${id}/${key}`,
+      alt: placeholder.attr("alt") || "",
+      loading: "lazy",
+      decoding: "async",
+    });
+    for (const dimension of ["width", "height"]) {
+      const value = placeholder.attr(dimension);
+      if (value && /^\d{1,5}$/.test(value)) image.attr(dimension, value);
+    }
+    placeholder.replaceWith(image);
+  });
+  return { body: $.html(), embeddedCover, sources };
+}
+
+export function mediaStore(lib: Library, loadImage = download) {
+  // A single open article can request many photos. Parse its markup once.
+  let last:
+    | {
+        id: number;
+        body: string;
+        image: string;
+        result: ReturnType<typeof inlinePhotos>;
+      }
+    | undefined;
+  function article(id: number) {
+    if (!Number.isSafeInteger(id) || id < 1) return;
+    const row = lib.db
+      .query<{ body: string; image: string }, [number]>(
+        "SELECT body,image FROM articles WHERE id=?",
+      )
+      .get(id);
+    if (!row) return;
+    if (last?.id === id && last.body === row.body && last.image === row.image)
+      return last.result;
+    const result = inlinePhotos(id, row.body, row.image);
+    last = { id, ...row, result };
+    return result;
+  }
+
+  type Media = { bytes: Buffer; type: string };
+  const active = new Map<string, Promise<Media | null>>();
+  // Browsers can start every lazy image at once when sizes are unspecified.
+  // Limit concurrent full image downloads and decodes across reader requests.
+  let photoSlots = 6;
+  const waiting: (() => void)[] = [];
+  async function photo(url: string) {
+    if (photoSlots) photoSlots--;
+    else await new Promise<void>((ready) => waiting.push(ready));
+    try {
+      return await resolve(url, false);
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else photoSlots++;
+    }
+  }
   async function resolve(url: string, icon: boolean) {
-    const result = await download(url, 9_000_000);
+    const result = await loadImage(url, 9_000_000);
     if (icon && result.type.includes("icon"))
       return { bytes: result.body, type: "image/x-icon" };
     if (!/^image\/(jpeg|png|avif|gif|webp|jpg)$/.test(result.type))
@@ -50,11 +123,9 @@ export function mediaStore(lib: Library) {
   }
   async function cached(url: string, icon = false) {
     const hit = lib.db
-      .query<{ bytes: Buffer; type: string }, [string]>(
-        "SELECT bytes,type FROM media WHERE url=?",
-      )
+      .query<Media, [string]>("SELECT bytes,type FROM media WHERE url=?")
       .get(url);
-    const response = (data: { bytes: Buffer; type: string }) =>
+    const response = (data: Media) =>
       new Response(new Uint8Array(data.bytes), {
         headers: {
           "Content-Type": data.type,
@@ -63,18 +134,21 @@ export function mediaStore(lib: Library) {
         },
       });
     if (hit) return response(hit);
-    if (active.has(url)) return (await active.get(url)!).clone();
-    const task = resolve(url, icon)
-      .then((file) => {
-        lib.db
-          .query("INSERT OR REPLACE INTO media VALUES (?,?,?,?)")
-          .run(url, file.bytes, file.type, Date.now());
-        return response(file);
-      })
-      .catch(() => new Response(null, { status: 404 }))
-      .finally(() => active.delete(url));
-    active.set(url, task);
-    return task;
+    let task = active.get(url);
+    if (!task) {
+      task = (icon ? resolve(url, true) : photo(url))
+        .then((file) => {
+          lib.db
+            .query("INSERT OR REPLACE INTO media VALUES (?,?,?,?)")
+            .run(url, file.bytes, file.type, Date.now());
+          return file;
+        })
+        .catch(() => null)
+        .finally(() => active.delete(url));
+      active.set(url, task);
+    }
+    const data = await task;
+    return data ? response(data) : new Response(null, { status: 404 });
   }
   function icon(f: Feed) {
     return cached(new URL("/favicon.ico", f.site || f.url).href, true);
@@ -103,5 +177,5 @@ export function mediaStore(lib: Library) {
       },
     );
   }
-  return { cached, icon, prepare };
+  return { article, cached, icon, prepare };
 }

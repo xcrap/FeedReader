@@ -3,7 +3,11 @@ import http from "node:http";
 import https from "node:https";
 import ipaddr from "ipaddr.js";
 
-export function webUrl(value?: string, base?: string): string {
+export function webUrl(
+  value?: string,
+  base?: string,
+  keepFragment = false,
+): string {
   if (!value?.trim()) return "";
   try {
     const url = new URL(value.trim(), base);
@@ -14,7 +18,7 @@ export function webUrl(value?: string, base?: string): string {
       url.port
     )
       return "";
-    url.hash = "";
+    if (!keepFragment) url.hash = "";
     return url.href;
   } catch {
     return "";

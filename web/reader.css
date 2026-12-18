@@ -1,0 +1,30 @@
+.reader-cover:not([hidden]),
+.prose img:not([hidden]) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.25em auto;
+  border-radius: 10px;
+}
+.prose figure {
+  margin: 1.5em 0;
+}
+.prose figure img:not([hidden]) {
+  margin-block: 0.6em;
+}
+.prose figcaption {
+  color: var(--dim);
+  font-size: 0.8em;
+  line-height: 1.5;
+  text-align: center;
+}
+.reader-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  color: var(--dim);
+}
+.reading .reader-error .button {
+  margin: 0;
+}

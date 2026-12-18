@@ -9,13 +9,14 @@ Folio is a private reader for a single Google Workspace user. The source reposit
 3. `src/db.ts` owns SQLite tables and writes. Preserve saved articles, read status and timestamps across refreshes and schema changes.
 4. `src/network.ts` checks destinations and pins the resolved public address on each request. Keep feed discovery, redirects, metadata and media requests on this path.
 5. `src/parse.ts`, `src/sync.ts` and `src/media.ts` handle feeds, OPML, fetch scheduling and thumbnail caching. The command line importer is in `tools/import.ts`.
-6. `web/main.tsx` controls the library views, navigation and shortcuts. Reader, subscription management and sign in live in separate components. Styles are in `web/style.css`.
+6. `web/main.tsx` controls the library views, navigation and shortcuts. Use `web/timeline.ts` for selection, incoming articles, automatic loading and per browser state. Keep article mutations ordered through `web/writes.ts`. Reader, subscription management and sign in live in separate components.
+7. `src/health.ts` handles feed replacement previews. Protect the current address from stale refreshes and keep unavailable feeds editable without a network call.
 
 ## Local workflow
 
 Use Bun and commit the lockfile with dependency changes. Build with `bun run build` before starting the server. Use `bun run dev` for backend development and rebuild the interface when changing web files. Use `bun run start` for production.
 
-Run `bun run check`, `bun test` and `bun run build` before publishing. Exercise changed interactions in a browser at desktop and mobile widths. Test destructive actions against an isolated copy. The automated tests use SQLite in memory and simulated Google responses.
+Run `bun run check`, `bun test` and `bun run build` before publishing. Exercise changed interactions in a browser at desktop and mobile widths. Test destructive actions against an isolated copy. Check restoring a position beyond the first batch and ensure only deliberate downward scrolling marks stories read. The automated tests use temporary databases and simulated Google responses.
 
 ## Data and access
 
