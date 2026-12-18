@@ -107,6 +107,10 @@ export function folderStory(hash: string, library: Library) {
 // Decide on entry. Recomputing this on every scroll would remove the last
 // screen as soon as the reader reached the bottom.
 export type FolderVisit = "timeline" | "caughtUp" | "archives";
+export function hasArchives(view: string) {
+  return view === "all" || view.startsWith("folder:");
+}
+
 export function visibleArticles(
   articles: Article[],
   visit: FolderVisit,
@@ -122,10 +126,11 @@ export function folderVisit(
   library: Library,
   linkedId?: number,
 ): FolderVisit {
-  if (!view.startsWith("folder:")) return "timeline";
-  const folder = view.slice(7);
+  if (!hasArchives(view)) return "timeline";
   const ids = new Set(
-    library.feeds.filter((f) => f.folder === folder).map((f) => f.id),
+    library.feeds
+      .filter((f) => !f.paused && (view === "all" || f.folder === view.slice(7)))
+      .map((f) => f.id),
   );
   const items = library.articles.filter((a) => ids.has(a.feedId));
   if (linkedId && items.some((a) => a.id === linkedId && a.seen))

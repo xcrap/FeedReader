@@ -295,3 +295,24 @@ test("the next unread folder wraps, skips paused sources and excludes the curren
     ),
   ).toBeUndefined();
 });
+
+test("All articles separates unread stories across folders from Archives", () => {
+  const items = [{ ...article(1), seen: 1 }, article(2, 3), article(3, 2)];
+  const library = { feeds, busy: false, articles: items };
+  const matching = selection(items, byID, "all", 0, "");
+  const visit = folderVisit("all", library);
+  expect(visit).toBe("timeline");
+  expect(visibleArticles(matching, visit, true, new Set()).map((a) => a.id))
+    .toEqual([2, 3]);
+  expect(visibleArticles(matching, "archives", false, new Set()).map((a) => a.id))
+    .toEqual([1]);
+  items[2]!.seen = 1;
+  expect(folderVisit("all", library)).toBe("timeline");
+  expect(folderVisit("all", {
+    ...library, feeds: feeds.map((f) => ({ ...f, paused: Number(f.id === 3) })),
+  })).toBe("caughtUp");
+  items[1]!.seen = 1;
+  expect(folderVisit("all", library)).toBe("caughtUp");
+  expect(folderVisit("all", { ...library, articles: [] })).toBe("timeline");
+  expect(folderVisit("today", library)).toBe("timeline");
+});

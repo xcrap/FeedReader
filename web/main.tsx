@@ -67,6 +67,7 @@ import {
   folderOf,
   folderStory,
   folderVisit,
+  hasArchives,
   lastView,
   removedView,
   nextUnreadFolder,
@@ -186,8 +187,10 @@ function Workspace({ user }: { user: User }) {
   const [prefs, setPrefs] = useState(() => preferences(""));
   const [visit, setVisit] = useState<FolderVisit>("timeline");
   const { layout, reverse, autoRead } = prefs;
-  const folderSearch = view.startsWith("folder:") && !!query.trim();
-  const unread = visit === "timeline" && prefs.unread && !folderSearch;
+  const archivedView = hasArchives(view);
+  const archiveSearch = archivedView && !!query.trim();
+  const unread =
+    visit === "timeline" && (view === "all" || prefs.unread) && !archiveSearch;
   const [editingPrefs, setEditingPrefs] = useState(false);
   const [panel, setPanel] = useState<"settings" | "add" | Feed | null>(null);
   const [notice, setNotice] = useState<{
@@ -399,17 +402,17 @@ function Workspace({ user }: { user: User }) {
   // shift the next article or replace a highlight while scrolling.
   const sorted = visibleArticles(
     subset,
-    folderSearch ? "timeline" : visit,
+    archiveSearch ? "timeline" : visit,
     unread,
     passed,
   );
   const caughtUp =
-    !!folder &&
+    archivedView &&
     !searchTerm &&
     !hasUnread &&
     subset.length > 0 &&
     !sorted.length;
-  const canArchive = !!folder && unread && hasRead;
+  const canArchive = archivedView && unread && hasRead;
   if (reverse) sorted.reverse();
   const numCards = width >= 1840 ? 4 : width >= 1130 ? 3 : width >= 640 ? 2 : 1;
   const picks: Article[] = [],
@@ -508,7 +511,7 @@ function Workspace({ user }: { user: User }) {
   const notify = (message: string, undo?: () => void) =>
     setNotice({ message, undo });
   function reveal() {
-    if (folder) setPassed(new Set());
+    if (archivedView) setPassed(new Set());
     setVisit("timeline");
     const firstNew = reverse ? arrivals.at(-1) : arrivals[0];
     jump(!reverse && firstNew === matching[0] ? undefined : firstNew?.id);
@@ -635,7 +638,7 @@ function Workspace({ user }: { user: User }) {
     const selected = new Set(ids);
     if (subset.every((a) => a.seen || selected.has(a.id))) {
       if (unread || collections.unreadOnly) setPassed(new Set());
-      if (folder && !searchTerm && hasUnread) setVisit("caughtUp");
+      if (archivedView && !searchTerm && hasUnread) setVisit("caughtUp");
     }
     void act(ids, "read");
     notify(ids.length + " marked as read", () => {
@@ -1186,8 +1189,8 @@ function Workspace({ user }: { user: User }) {
                       </button>
                     ) : (
                       visit === "timeline" &&
-                      !folderSearch &&
-                      !(folder && unread) && (
+                      !archiveSearch &&
+                      !(archivedView && unread) && (
                         <button
                           className="unread"
                           role="switch"
@@ -1263,7 +1266,7 @@ function Workspace({ user }: { user: User }) {
                       >
                         Add feed
                       </button>
-                    ) : unread && !folder ? (
+                    ) : unread && !archivedView ? (
                       <button onClick={() => changePrefs({ unread: false })}>
                         Show all
                       </button>
@@ -1271,7 +1274,7 @@ function Workspace({ user }: { user: User }) {
                       <button onClick={() => setPanel(currentFeed)}>
                         Edit feed
                       </button>
-                    ) : (
+                    ) : view === "all" && !searchTerm ? null : (
                       <button onClick={() => goto("all")}>
                         Browse all articles
                       </button>

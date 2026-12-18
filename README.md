@@ -4,11 +4,11 @@ Folio is a personal RSS and Atom reader built with Bun, TypeScript, React and SQ
 
 ## Reading
 
-Today brings together articles published since midnight in your browser's time zone. Highlights picks a recent illustrated story from each of several sources. Use the arrows to cycle through them. All articles includes older posts.
+Today brings together articles published since midnight in your browser's time zone. Highlights picks a recent illustrated story from each of several sources. Use the arrows to cycle through them. All articles collects unread stories across active feeds, including older posts.
 
 Choose list, grid, compact or masonry view. Masonry keeps the original proportions of photos. Select an image to browse the gallery with the arrow keys or a swipe. Select the headline to open the story. More articles appear automatically as you approach the end. On your next visit, Folio reopens the last collection at the same article. Click the current folder again to jump to the beginning.
 
-Folders open with unread stories by default. Select **Archives** to browse stories you have already read, then **Unread** to return. Folder search includes both groups. If every story is read, the folder opens with just the **Archives** button. Finishing the last story while scrolling leaves that screen in place until you navigate away.
+All articles and folders open with unread stories by default. Select **Archives** to browse stories you have already read, then **Unread** to return. Searching either view includes both groups. If every story is read, the collection opens with just the **Archives** button. Finishing the last story while scrolling leaves that screen in place until you navigate away.
 
 Folio prepares smaller covers for up to 2,400 images across subscriptions, even when the browser is closed. It keeps a private image cache in SQLite and trims it to 384 MiB and 14 days during refresh. The browser also preloads covers around each folder's reading position unless data saving is enabled. Opening an article starts loading its inline photos.
 
