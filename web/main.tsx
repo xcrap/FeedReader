@@ -52,9 +52,11 @@ import {
   type Library,
 } from "./common";
 import { articleQueue } from "./writes";
+import { imageQueue } from "./images";
 import { atFeedEnd, crossedUnread, groupUnread } from "./read";
 import { FolderPreferences, Layout } from "./Preferences";
 import {
+  batchSize,
   folderOf,
   folderStory,
   lastView,
@@ -173,6 +175,10 @@ function Workspace({ user }: { user: User }) {
     ),
   );
   const loading = useRef(false);
+  const [preload] = useState(imageQueue);
+  useEffect(() => {
+    if (data.feeds.length) preload(data);
+  }, [data.feeds, preload]);
   async function load(target?: string, polling = false) {
     if (polling && loading.current) return;
     const current = ++version.current;
@@ -664,13 +670,22 @@ function Workspace({ user }: { user: User }) {
       </button>
     </aside>
   );
-  function story(a: Article, featured = false): ReactNode {
+  function story(a: Article, index: number, featured = false): ReactNode {
+    // Load the current and upcoming batches eagerly. On a deep restore,
+    // avoid requesting hundreds of old rows above the saved position.
+    const priority =
+      featured || index < 6
+        ? "high"
+        : index >= limit - 2 * batchSize
+          ? "auto"
+          : "low";
     return (
       <Story
         key={a.id}
         article={a}
         feed={feedsByID.get(a.feedId)!}
         featured={featured}
+        priority={featured || layout !== "compact" ? priority : undefined}
         open={() => open(a.id)}
         act={(action) => void act([a.id], action)}
       />
@@ -849,7 +864,7 @@ function Workspace({ user }: { user: User }) {
                     )}
                   </div>
                   <div className="features">
-                    {highlights.map((a) => story(a, true))}
+                    {highlights.map((a, index) => story(a, index, true))}
                   </div>
                 </section>
               )}
@@ -891,7 +906,7 @@ function Workspace({ user }: { user: User }) {
                   </div>
                 </div>
                 <div className={"stories " + layout}>
-                  {stories.slice(0, limit).map((a) => story(a))}
+                  {stories.slice(0, limit).map((a, index) => story(a, index))}
                 </div>
                 {!stories.length && (
                   <div className="empty">

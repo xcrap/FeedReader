@@ -126,6 +126,23 @@ type Position = {
   next?: number;
   slide?: number;
 };
+function positionKey(
+  view: string,
+  unread: boolean,
+  reverse: boolean,
+  midnight = 0,
+) {
+  return (
+    "position:" +
+    JSON.stringify([view, unread, reverse, view === "today" ? midnight : 0])
+  );
+}
+export function folderPosition(folder: string, prefs: Preferences) {
+  return read<Position>(
+    positionKey("folder:" + folder, prefs.unread, prefs.reverse),
+    { top: 0 },
+  );
+}
 export function anchorIndex(position: Position, order: number[]) {
   const index = position.id ? order.indexOf(position.id) : -1;
   return index < 0 && position.next ? order.indexOf(position.next) : index;
@@ -178,12 +195,14 @@ export function useTimeline(
   const page = useRef<HTMLElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const lastTop = useRef(0);
-  const [limit, setLimit] = useState(batchSize);
   const restore = useRef<Position | null>(null);
   const restoringReader = useRef(false);
-  const key =
-    "position:" +
-    JSON.stringify([view, unread, reverse, view === "today" ? midnight : 0]);
+  const key = positionKey(view, unread, reverse, midnight);
+  // Don't briefly mount the previous folder's entire list in the new one.
+  // Even a single render can start hundreds of unnecessary image requests.
+  const [batch, setBatch] = useState({ key, query, limit: batchSize });
+  const limit =
+    batch.key === key && batch.query === query ? batch.limit : batchSize;
   const hasMore = storyCount > limit;
   function remember() {
     if (!view || query || !page.current || restore.current) return;
@@ -209,7 +228,7 @@ export function useTimeline(
     restore.current = target;
     setSlide(target.slide || 0);
     const index = anchorIndex(target, order);
-    setLimit(restoreLimit(index));
+    setBatch({ key, query, limit: restoreLimit(index) });
   }, [key, query]);
 
   // Expand far enough to mount the saved row before measuring it. A programmatic
@@ -221,7 +240,7 @@ export function useTimeline(
     const index = anchorIndex(target, order);
     if (slide !== (target.slide || 0) && target.slide !== undefined) return;
     if (restoreLimit(index) > limit && limit < storyCount) {
-      setLimit(restoreLimit(index));
+      setBatch({ key, query, limit: restoreLimit(index) });
       return;
     }
     const row =
@@ -272,9 +291,15 @@ export function useTimeline(
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry?.isIntersecting && target === end.current)
-          setLimit((n) => (n === limit ? n + batchSize : n));
+          setBatch((current) =>
+            current.key === key &&
+            current.query === query &&
+            current.limit === limit
+              ? { key, query, limit: limit + batchSize }
+              : current,
+          );
       },
-      { root, rootMargin: "0px 0px 900px 0px" },
+      { root, rootMargin: "0px 0px 1600px 0px" },
     );
     observer.observe(target);
     return () => observer.disconnect();

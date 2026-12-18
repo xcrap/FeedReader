@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Article, Feed } from "../web/common";
+import { folderCovers, imageUrl } from "../web/images";
 import {
   anchorIndex,
   restoreLimit,
@@ -122,6 +123,26 @@ test("folder preferences persist separately, apply to child feeds and recover fr
       reverse: false,
       unread: false,
     });
+    const items = Array.from({ length: 40 }, (_, i) => ({
+      ...article(i + 1, i < 20 ? 1 : 3),
+      image: true,
+      imageVersion: "update",
+      seen: Number(i === 18),
+    }));
+    const covers = () => folderCovers({ articles: items, feeds, busy: false });
+    expect(covers()).toHaveLength(12);
+    expect(covers()[0]).toBe(imageUrl(items[20]!, "card"));
+    savePreferences("Art", { ...prefs, layout: "grid" });
+    storage.set(
+      'folio:position:["folder:Art",true,true,0]',
+      JSON.stringify({ id: 19, next: 18, top: 300 }),
+    );
+    expect(covers().slice(0, 4)).toEqual([
+      "/api/images/18?size=card&v=update",
+      "/api/images/21?size=card&v=update",
+      "/api/images/17?size=card&v=update",
+      "/api/images/22?size=card&v=update",
+    ]);
     storage.set("folio:view", JSON.stringify("folder:Art"));
     expect(lastView(feeds)).toBe("folder:Art");
     expect(lastView([])).toBe("today");

@@ -51,7 +51,8 @@ function inlinePhotos(id: number, body: string, cover: string) {
     const image = $("<img>").attr({
       src: `/api/images/${id}/${key}`,
       alt: placeholder.attr("alt") || "",
-      loading: "lazy",
+      loading: "eager",
+      fetchpriority: sources.size <= 2 ? "high" : "low",
       decoding: "async",
     });
     for (const dimension of ["width", "height"]) {
@@ -90,29 +91,95 @@ export function mediaStore(lib: Library, loadImage = download) {
 
   type Media = { bytes: Buffer; type: string };
   const active = new Map<string, Promise<Media | null>>();
-  // Browsers can start every lazy image at once when sizes are unspecified.
-  // Limit concurrent full image downloads and decodes across reader requests.
+  // Limit concurrent image downloads and decodes across reader requests.
   let photoSlots = 6;
   const waiting: (() => void)[] = [];
-  async function photo(url: string) {
+  async function withSlot(job: () => Promise<Media>) {
     if (photoSlots) photoSlots--;
     else await new Promise<void>((ready) => waiting.push(ready));
     try {
-      return await resolve(url, false);
+      return await job();
     } finally {
       const next = waiting.shift();
       if (next) next();
       else photoSlots++;
     }
   }
+  async function loadPhoto(url: string, icon: boolean) {
+    try {
+      return await loadImage(url, 9_000_000);
+    } catch (error) {
+      if (icon) throw error;
+      const source = new URL(url);
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const oversized =
+        error instanceof Error && error.message === "File too large";
+      if (code !== "ENOTFOUND" && !oversized) throw error;
+      const article = lib.db
+        .query<{ link: string }, [string]>(
+          "SELECT link FROM articles WHERE image=? LIMIT 1",
+        )
+        .get(url);
+      if (!article) throw error;
+      const site = new URL(article.link);
+      // Some WordPress feeds still link to a retired CDN for public uploads.
+      if (
+        code === "ENOTFOUND" &&
+        source.hostname === "cdn." + site.hostname &&
+        !source.search &&
+        source.pathname.startsWith("/wp-content/uploads/")
+      )
+        return loadImage(new URL(source.pathname, site.origin).href, 9_000_000);
+      // Large animations can have a smaller version in the page metadata.
+      // Only accept a rendition of the same file on the same host.
+      if (oversized && source.pathname.endsWith(".gif")) {
+        const page = await loadImage(article.link, 2_500_000);
+        if (page.type !== "text/html") throw error;
+        const $ = load(page.body.toString());
+        const alt = webUrl(
+          $('meta[property="og:image"]').first().attr("content"),
+          page.url,
+        );
+        if (alt && alt !== url) {
+          const next = new URL(alt);
+          if (
+            next.origin === source.origin &&
+            next.pathname.split("/").pop() === source.pathname.split("/").pop()
+          )
+            return loadImage(alt, 9_000_000);
+        }
+      }
+      throw error;
+    }
+  }
   async function resolve(url: string, icon: boolean) {
-    const result = await loadImage(url, 9_000_000);
+    const result = await loadPhoto(url, icon);
     if (icon && result.type.includes("icon"))
       return { bytes: result.body, type: "image/x-icon" };
-    if (!/^image\/(jpeg|png|avif|gif|webp|jpg)$/.test(result.type))
+    // Some publishers send WebP files as generic binary data. Verify the
+    // container before decoding. Never serve a publisher's SVG directly.
+    const binaryWebp =
+      result.type === "application/octet-stream" &&
+      result.body.toString("ascii", 0, 4) === "RIFF" &&
+      result.body.toString("ascii", 8, 12) === "WEBP";
+    const vector =
+      result.type === "image/svg+xml" &&
+      result.body.length <= 256_000 &&
+      !/<!|<script|<foreignObject|<image|<use|href\s*=|@import|url\(\s*[^#]/i.test(
+        result.body.toString(),
+      );
+    if (
+      !binaryWebp &&
+      !vector &&
+      !/^image\/(jpeg|png|avif|gif|webp|jpg)$/.test(result.type)
+    )
       throw new Error("Not an image");
-    const file = sharp(result.body, { limitInputPixels: 36_000_000 });
-    const { width, height } = await file.metadata();
+    const file = sharp(result.body, {
+      limitInputPixels: vector ? 4_000_000 : 36_000_000,
+    });
+    const { width, height, format } = await file.metadata();
+    if ((format === "svg" && !vector) || (binaryWebp && format !== "webp"))
+      throw new Error("Invalid image");
     if (!icon && (width < 100 || height < 70)) throw new Error("Small image");
     const bytes = await file
       .rotate()
@@ -121,61 +188,147 @@ export function mediaStore(lib: Library, loadImage = download) {
       .toBuffer();
     return { bytes, type: "image/webp" };
   }
-  async function cached(url: string, icon = false) {
-    const hit = lib.db
-      .query<Media, [string]>("SELECT bytes,type FROM media WHERE url=?")
-      .get(url);
-    const response = (data: Media) =>
-      new Response(new Uint8Array(data.bytes), {
-        headers: {
-          "Content-Type": data.type,
-          "Cache-Control": "private, max-age=86400",
-          "X-Content-Type-Options": "nosniff",
-        },
+  const lookup = lib.db.query<Media, [string]>(
+    "SELECT bytes,type FROM media WHERE url=?",
+  );
+  const save = lib.db.query("INSERT OR REPLACE INTO media VALUES (?,?,?,?)");
+  const retryAfter = new Map<string, number>();
+  function stored(
+    key: string,
+    create: () => Promise<Media | null>,
+  ): Promise<Media | null> {
+    const hit = lookup.get(key);
+    if (hit) return Promise.resolve(hit);
+    const running = active.get(key);
+    if (running) return running;
+    if ((retryAfter.get(key) ?? 0) > Date.now()) return Promise.resolve(null);
+    const task = create()
+      .then((file) => {
+        if (file) save.run(key, file.bytes, file.type, Date.now());
+        return file;
+      })
+      .catch(() => {
+        if (retryAfter.size >= 3000)
+          retryAfter.delete(retryAfter.keys().next().value!);
+        retryAfter.set(key, Date.now() + 10 * 60_000);
+        return null;
+      })
+      .finally(() => active.delete(key));
+    active.set(key, task);
+    return task;
+  }
+  function original(url: string, icon = false) {
+    return stored(url, () =>
+      icon ? resolve(url, true) : withSlot(() => resolve(url, false)),
+    );
+  }
+  // Card images have a separate cache key. Reuse the full reader image, even
+  // if it is still downloading, and do the smaller crop only once per URL.
+  function card(url: string) {
+    return stored("card:" + url, async () => {
+      const full = await original(url);
+      if (!full) return null;
+      return withSlot(async () => {
+        const bytes = await sharp(full.bytes)
+          .resize({
+            width: 800,
+            height: 520,
+            fit: "cover",
+            withoutEnlargement: true,
+          })
+          .webp({ quality: 76, effort: 3 })
+          .toBuffer();
+        return { bytes, type: "image/webp" };
       });
-    if (hit) return response(hit);
-    let task = active.get(url);
-    if (!task) {
-      task = (icon ? resolve(url, true) : photo(url))
-        .then((file) => {
-          lib.db
-            .query("INSERT OR REPLACE INTO media VALUES (?,?,?,?)")
-            .run(url, file.bytes, file.type, Date.now());
-          return file;
+    });
+  }
+  function response(data: Media | null) {
+    return data
+      ? new Response(new Uint8Array(data.bytes), {
+          headers: {
+            "Content-Type": data.type,
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+          },
         })
-        .catch(() => null)
-        .finally(() => active.delete(url));
-      active.set(url, task);
-    }
-    const data = await task;
-    return data ? response(data) : new Response(null, { status: 404 });
+      : new Response(null, { status: 404 });
+  }
+  async function cached(url: string, icon = false) {
+    return response(await original(url, icon));
+  }
+  async function thumbnail(url: string) {
+    return response(await card(url));
   }
   function icon(f: Feed) {
     return cached(new URL("/favicon.ico", f.site || f.url).href, true);
   }
+
+  // This queue belongs to the server, independent of the selected folder or
+  // browser lifetime. Interleave feeds so each gets a first screen early.
+  const missing = lib.db.query<{ image: string }, []>(
+    `WITH ranked AS (
+      SELECT image, published, row_number() OVER (
+        PARTITION BY feedId ORDER BY seen, published DESC, id DESC
+      ) AS position
+      FROM articles WHERE image<>''
+    ), priority AS (
+      SELECT image FROM ranked GROUP BY image
+      ORDER BY min(position), max(published) DESC LIMIT 2400
+    )
+    SELECT image FROM priority
+    WHERE NOT EXISTS (SELECT 1 FROM media WHERE url='card:'||priority.image)`,
+  );
+  function trim() {
+    // Limit stored originals, cards and icons together by bytes. A count
+    // limit could evict the same covers again on every refresh.
+    lib.db.exec(`DELETE FROM media WHERE rowid IN (
+        SELECT id FROM (
+          SELECT rowid AS id, sum(length(bytes)) OVER (
+            ORDER BY (url LIKE 'card:%') DESC, created DESC, rowid DESC
+          ) AS bytesUsed
+          FROM media
+        ) WHERE bytesUsed > 384*1024*1024
+      )`);
+  }
+  let warming: Promise<void> | undefined;
+  let again = false;
+  function warm() {
+    if (warming) {
+      again = true;
+      return warming;
+    }
+    warming = (async () => {
+      do {
+        again = false;
+        const jobs = missing
+          .all()
+          .filter(({ image }) => (retryAfter.get(image) ?? 0) <= Date.now());
+        // Reserve half the slots for interactive requests.
+        let completed = 0;
+        await pool(jobs, 3, async ({ image }) => {
+          await card(image);
+          if (++completed % 100 === 0) trim();
+        });
+        if (jobs.length) trim();
+      } while (again);
+    })().finally(() => {
+      warming = undefined;
+    });
+    return warming;
+  }
   async function prepare() {
     lib.db
       .query("DELETE FROM media WHERE created<?")
-      .run(Date.now() - 7 * 86400000);
-    lib.db.exec(
-      "DELETE FROM media WHERE rowid IN (SELECT rowid FROM media ORDER BY created DESC LIMIT -1 OFFSET 800)",
-    );
-    const recent = lib.articles().slice(0, 60);
-    await pool(
-      recent.filter((a) => !a.image && a.published > Date.now() - 2 * 86400000),
-      4,
-      (a) => preview(lib, a),
-    );
-    await pool(
-      lib
-        .articles()
-        .filter((a) => a.image)
-        .slice(0, 30),
-      4,
-      async (a) => {
-        await cached(a.image);
-      },
-    );
+      .run(Date.now() - 14 * 86400000);
+    trim();
+    const recent = lib
+      .articles()
+      .slice(0, 60)
+      .filter((a) => !a.image && a.published > Date.now() - 2 * 86400000);
+    const covers = warm();
+    await pool(recent, 3, (a) => preview(lib, a));
+    await covers;
+    if (recent.length) await warm();
   }
-  return { article, cached, icon, prepare };
+  return { article, cached, thumbnail, icon, prepare, warm };
 }

@@ -10,8 +10,12 @@ import {
 } from "react";
 import { X, LoaderCircle } from "lucide-react";
 import type { Article as Stored, Feed } from "../src/db";
+import { imageUrl } from "./images";
 export type { Feed };
-export type Article = Omit<Stored, "image"> & { image: boolean };
+export type Article = Omit<Stored, "image"> & {
+  image: boolean;
+  imageVersion?: string;
+};
 export type Library = { articles: Article[]; feeds: Feed[]; busy: boolean };
 export type Action = "open" | "read" | "unread" | "save" | "unsave";
 export async function api<T = any>(
@@ -183,24 +187,27 @@ export function SourceIcon({ feed }: { feed: Feed }) {
 export function Picture({
   article,
   feed,
-  eager = false,
+  priority,
 }: {
   article: Article;
   feed: Feed;
-  eager?: boolean;
+  priority: "high" | "auto" | "low";
 }) {
-  const [failed, setFailed] = useState(false);
+  const src = imageUrl(article, "card");
+  const [failed, setFailed] = useState<string>();
   return (
     <div
       className="picture"
       style={{ "--hue": (feed.id * 61) % 360 } as React.CSSProperties}
     >
-      {article.image && !failed ? (
+      {article.image && failed !== src ? (
         <img
-          src={"/api/images/" + article.id}
+          src={src}
           alt=""
-          loading={eager ? "eager" : "lazy"}
-          onError={() => setFailed(true)}
+          loading={priority === "low" ? "lazy" : "eager"}
+          decoding="async"
+          fetchPriority={priority}
+          onError={() => setFailed(src)}
         />
       ) : (
         <span>{feed.title.slice(0, 1)}</span>

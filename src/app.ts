@@ -52,7 +52,11 @@ export function reader(
   app.get("/api/library", (c) =>
     c.json({
       feeds: lib.feeds(),
-      articles: lib.articles().map((a) => ({ ...a, image: !!a.image })),
+      articles: lib.articles().map((a) => ({
+        ...a,
+        image: !!a.image,
+        imageVersion: a.image ? Bun.hash(a.image).toString(36) : undefined,
+      })),
       busy: sync.busy(),
     }),
   );
@@ -68,7 +72,10 @@ export function reader(
         "SELECT image FROM articles WHERE id=?",
       )
       .get(Number(c.req.param("id")));
-    return article?.image ? media.cached(article.image) : c.notFound();
+    if (!article?.image) return c.notFound();
+    return c.req.query("size") === "card"
+      ? media.thumbnail(article.image)
+      : media.cached(article.image);
   });
   app.get("/api/images/:id/:key", (c) => {
     const { id, key } = c.req.param();
@@ -228,5 +235,5 @@ export function reader(
     db.query("DELETE FROM feeds WHERE id=?").run(Number(c.req.param("id")));
     return c.json({ ok: true });
   });
-  return { app, run, sync };
+  return { app, run, sync, warm: media.warm };
 }

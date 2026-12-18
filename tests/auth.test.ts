@@ -194,6 +194,7 @@ describe("Google sign in", () => {
       "export",
       "articles/1",
       "images/1",
+      "images/1?size=card&v=1",
       "icons/1",
     ]) {
       expect((await app.request("/api/" + path)).status).toBe(401);

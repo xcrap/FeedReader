@@ -67,7 +67,20 @@ test("reader serves only the photos belonging to the authenticated article", asy
   expect(data.body).not.toContain(".example");
   expect($("figure img").attr("alt")).toBe('Snow & ice "><script>');
   expect($("figure img").attr("width")).toBe("600");
-  expect($("img").last().attr("loading")).toBe("lazy");
+  expect($("img[loading=eager][decoding=async]")).toHaveLength(2);
+  expect($("img").first().attr("fetchpriority")).toBe("high");
+  const library = async () =>
+    (await (await request("/api/library")).json()) as {
+      articles: { image: boolean; imageVersion: string }[];
+    };
+  const version = (await library()).articles[0]!.imageVersion;
+  expect(version).toBe(Bun.hash(url).toString(36));
+  lib.db
+    .query("INSERT INTO media VALUES (?,?,?,?)")
+    .run("card:" + url, Buffer.from("thumbnail"), "image/webp", Date.now());
+  const card = await request(`/api/images/${id}?size=card&v=${version}`);
+  expect(card.headers.get("Cache-Control")).toBe("private, max-age=86400");
+  expect(await card.text()).toBe("thumbnail");
   const path = $("figure img").attr("src")!;
   expect(path).toMatch(/^\/api\/images\/\d+\/[a-z0-9]+$/);
   expect((await app.request(path)).status).toBe(401);
@@ -86,6 +99,7 @@ test("reader serves only the photos belonging to the authenticated article", asy
   expect(lib.articles()[0]).toMatchObject({ seen: 0, opened: 0 });
 
   lib.saveFeed(feedId!, entry('<img src="replacement.jpg">'));
+  expect((await library()).articles[0]!.imageVersion).not.toBe(version);
   expect((await request(path)).status).toBe(404);
   lib.db.close();
 });

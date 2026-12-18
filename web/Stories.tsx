@@ -24,6 +24,7 @@ import {
   type Action,
 } from "./common";
 import "./reader.css";
+import { imageUrl } from "./images";
 
 export type StoryProps = {
   article: Article;
@@ -37,14 +38,15 @@ export function Story({
   open,
   act,
   featured = false,
-}: StoryProps & { featured?: boolean }) {
+  priority,
+}: StoryProps & { featured?: boolean; priority?: "high" | "auto" | "low" }) {
   return (
     <article
       data-article-id={a.id}
       data-unread-id={a.seen ? undefined : a.id}
       className={(featured ? "feature" : "story") + (a.seen ? " seen" : "")}
     >
-      <Picture article={a} feed={feed} eager={featured} />
+      {priority && <Picture article={a} feed={feed} priority={priority} />}
       <div className="story-text">
         <div className="byline">
           <SourceIcon feed={feed} />
@@ -147,7 +149,13 @@ function ReaderContent({ article: a, onLoaded }: ReaderContentProps) {
       }}
     >
       {a.image && !embeddedCover && (
-        <img className="reader-cover" src={"/api/images/" + a.id} alt="" />
+        <img
+          className="reader-cover"
+          src={imageUrl(a, "full")}
+          fetchPriority="high"
+          decoding="async"
+          alt=""
+        />
       )}
       {body && body.trim() !== "Comments" ? (
         <div className="prose" dangerouslySetInnerHTML={{ __html: body }} />
