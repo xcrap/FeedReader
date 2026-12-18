@@ -1,0 +1,71 @@
+# Folio
+
+Folio is a personal RSS and Atom reader built with Bun, TypeScript, React and SQLite. A single Bun process serves the interface, checks subscriptions and stores your library on disk.
+
+## Reading
+
+Today brings together articles published since midnight in your browser's time zone. Highlights picks a recent illustrated story from each of several sources. Use the arrows to cycle through them. All articles includes older posts.
+
+Choose list, grid or compact view. Open an article to read the content provided by its publisher. Some feeds provide only a summary. Read original opens the publisher's page. Bookmarks, reading history and unread status persist in SQLite.
+
+| Shortcut                  | Action                                   |
+| :------------------------ | :--------------------------------------- |
+| Command K, Control K or / | Search titles, sources and excerpts      |
+| J                         | Open the first story or move to the next |
+| K                         | Move to the previous story               |
+| S                         | Toggle the bookmark in the reader        |
+| M                         | Toggle read status in the reader         |
+| Escape                    | Close the current dialog                 |
+
+## Setup
+
+Use Bun 1.4 or newer. From the project directory, run the following commands.
+
+```sh
+bun install --frozen-lockfile
+cp .env.example .env
+chmod 600 .env
+```
+
+Create a dedicated Web application client in [Google Auth Platform](https://console.cloud.google.com/auth/clients). Use an internal Google Workspace audience. Register the exact browser origin followed by `/auth/google/callback` as a redirect URI. For local development the full URI is `http://localhost:3999/auth/google/callback`.
+
+Set these values in the private `.env` file.
+
+| Variable             | Purpose                                             |
+| :------------------- | :-------------------------------------------------- |
+| AUTH_PUBLIC_URL      | Browser origin, including the scheme and any port   |
+| ALLOWED_EMAIL        | The one Google Workspace address allowed to sign in |
+| DISPLAY_NAME         | Optional name shown in the sidebar                  |
+| GOOGLE_CLIENT_ID     | Web client identifier                               |
+| GOOGLE_CLIENT_SECRET | Web client secret                                   |
+| PORT                 | Local HTTP port, default 3999                       |
+
+Folio checks the verified email and the hosted domain in Google's signed identity token. A personal Gmail account lacks the required Workspace domain. Sign in uses only the openid and email scopes. Local sessions expire after seven days. Sign out revokes the active session.
+
+Build the interface and start the development server.
+
+```sh
+bun run build
+bun run dev
+```
+
+Open [localhost:3999](http://localhost:3999). Rebuild after editing the interface. For production set an HTTPS origin, update the registered callback, run `bun run build` and use `bun run start` behind a reverse proxy to `127.0.0.1:3999`. Forward the complete path and query string. Keep the data directory private and persistent.
+
+## Subscriptions
+
+Select **Add feed** and enter a site or direct feed address. Choose an existing folder or enter a new name. In **Settings**, select a subscription to rename it, change its address, move it or remove it. Removal deletes that feed's articles and bookmarks.
+
+Import or export subscriptions in OPML from Settings. For an initial import from disk, run `bun run import /path/to/subscriptions.opml`. The importer keeps one folder per unique address and skips duplicates. OPML carries subscriptions only. To back up articles and reading history, use the SQLite backup command on `data/library.sqlite` and protect the resulting file.
+
+While running, Folio checks active feeds about every 15 minutes. Unavailable feeds remain in the library and retry every 12 hours. Refresh requests an earlier check. Each source retains its newest 300 entries plus opened or bookmarked stories. The reader fetches publisher images and may request recent article pages for missing preview metadata. It accepts public HTTP and HTTPS sources on standard ports with IPv4 connectivity.
+
+## Checks
+
+```sh
+bun run check
+bun test
+bun run build
+bun audit
+```
+
+Tests use temporary in memory databases and a simulated identity provider. No Google credentials or personal subscription files are needed.

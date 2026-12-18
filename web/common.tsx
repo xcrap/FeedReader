@@ -1,0 +1,172 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type ButtonHTMLAttributes,
+} from "react";
+import { X, LoaderCircle } from "lucide-react";
+import type { Article as Stored, Feed } from "../src/db";
+export type { Feed };
+export type Article = Omit<Stored, "image"> & { image: boolean };
+export type Library = { articles: Article[]; feeds: Feed[]; busy: boolean };
+export type Action = "open" | "read" | "unread" | "save" | "unsave";
+export async function api<T = any>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
+  const r = await fetch("/api/" + path, {
+    method,
+    headers: {
+      "Content-Type":
+        typeof body === "string" ? "text/xml" : "application/json",
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  if (r.status === 401) location.reload();
+  const data = await r.json().catch(() => ({ error: "Please try again." }));
+  if (!r.ok) throw new Error(data.error || "Unable to complete request");
+  return data;
+}
+export function Brand() {
+  return (
+    <span className="brand">
+      <svg viewBox="0 0 36 36" aria-hidden="true">
+        <g transform="skewX(-11)" fill="currentColor">
+          <path d="M8 5a2 2 0 0 1 2-2h24v3a5 5 0 0 1-5 5H8Z" />
+          <path d="M8 14h21v3a5 5 0 0 1-5 5H8Z" opacity=".85" />
+          <path d="M8 25h10v2a6 6 0 0 1-6 6H8Z" opacity=".65" />
+        </g>
+      </svg>
+      Folio
+    </span>
+  );
+}
+export function IconButton({
+  label,
+  children,
+  className = "",
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+  return (
+    <button
+      aria-label={label}
+      title={label}
+      className={"icon " + className}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+}
+export function Modal({
+  title,
+  children,
+  onClose,
+  className = "",
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      className={className}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="dialog-content">
+        <div className="modal-bar">
+          <h2>{title}</h2>
+          <IconButton label="Close" onClick={onClose}>
+            <X />
+          </IconButton>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+export function Spinner() {
+  return <LoaderCircle aria-label="Loading" className="spinning" />;
+}
+export function time(ms: number) {
+  const minutes = Math.floor((Date.now() - ms) / 60000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return minutes + "m ago";
+  if (minutes < 1440) return Math.floor(minutes / 60) + "h ago";
+  if (minutes < 10080) return Math.floor(minutes / 1440) + "d ago";
+  return new Date(ms).toLocaleDateString("en", {
+    month: "short",
+    day: "numeric",
+    year:
+      new Date(ms).getFullYear() !== new Date().getFullYear()
+        ? "numeric"
+        : undefined,
+  });
+}
+export function SourceIcon({ feed }: { feed: Feed }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span
+      className="source-icon"
+      style={{ "--hue": (feed.id * 67) % 360 } as React.CSSProperties}
+    >
+      {failed ? (
+        feed.title[0]
+      ) : (
+        <img
+          src={"/api/icons/" + feed.id}
+          alt=""
+          onError={() => setFailed(true)}
+        />
+      )}
+    </span>
+  );
+}
+export function Picture({
+  article,
+  feed,
+  eager = false,
+}: {
+  article: Article;
+  feed: Feed;
+  eager?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div
+      className="picture"
+      style={{ "--hue": (feed.id * 61) % 360 } as React.CSSProperties}
+    >
+      {article.image && !failed ? (
+        <img
+          src={"/api/images/" + article.id}
+          alt=""
+          loading={eager ? "eager" : "lazy"}
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <span>{feed.title.slice(0, 1)}</span>
+      )}
+    </div>
+  );
+}
+export function sourceName(name: string) {
+  return name.split(/\s(?:\||::|—)\s/)[0];
+}

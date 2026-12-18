@@ -1,0 +1,12 @@
+node_modules/
+dist/
+data/
+.env*
+!.env.example
+*.opml
+*.sqlite*
+*.db*
+*client_secret*
+*.pem
+*.log
+.DS_Store
