@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, setSystemTime } from "bun:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { openLibrary } from "../src/db";
 import { reader } from "../src/app";
@@ -126,6 +126,41 @@ describe("Google sign in", () => {
       (await app.request("/api/logout", { method: "POST", headers })).status,
     ).toBe(200);
     expect((await app.request("/api/library", { headers })).status).toBe(401);
+    lib.db.close();
+  });
+  test("cookie and stored session expire exactly seven days after login", async () => {
+    const { app, lib, finish } = await fixture();
+    const start = Date.now();
+    try {
+      setSystemTime(start);
+      const response = await finish();
+      const session = response.headers
+        .getSetCookie()
+        .find((s) => s.startsWith("__Host-folio-session="))!;
+      expect(session).toContain("Max-Age=604800");
+      const headers = { cookie: session.split(";")[0]! };
+      const expiry = start + 604800000;
+      expect(lib.db.query("SELECT expires FROM sessions").get()).toEqual({
+        expires: expiry,
+      });
+      setSystemTime(expiry - 1000);
+      expect((await app.request("/api/library", { headers })).status).toBe(200);
+      setSystemTime(expiry);
+      expect((await app.request("/api/library", { headers })).status).toBe(401);
+    } finally {
+      setSystemTime();
+      lib.db.close();
+    }
+  });
+  test("same origin form posts keep their origin and reject a missing origin", async () => {
+    const lib = openLibrary(":memory:");
+    const { app } = reader(lib, config);
+    expect((await app.request("/")).headers.get("referrer-policy")).toBe(
+      "same-origin",
+    );
+    expect((await app.request("/auth/google", { method: "POST" })).status).toBe(
+      403,
+    );
     lib.db.close();
   });
   for (const [label, claims] of Object.entries({

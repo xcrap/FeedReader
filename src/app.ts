@@ -38,7 +38,7 @@ export function reader(
   app.use("*", async (c, next) => {
     await next();
     c.header("X-Content-Type-Options", "nosniff");
-    c.header("Referrer-Policy", "no-referrer");
+    c.header("Referrer-Policy", "same-origin");
     c.header("X-Robots-Tag", "noindex, nofollow");
     c.header(
       "Content-Security-Policy",
