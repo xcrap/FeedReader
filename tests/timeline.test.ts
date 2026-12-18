@@ -6,6 +6,7 @@ import {
   restoreLimit,
   folderOf,
   folderStory,
+  folderVisit,
   lastView,
   mergeLibrary,
   preferences,
@@ -168,4 +169,23 @@ test("a story link can only resume the folder of an existing article", () => {
   });
   expect(folderStory("#story/46", data)).toBeUndefined();
   expect(folderStory("#story/45/extra", data)).toBeUndefined();
+});
+
+test("only a fully read, nonempty folder opens with the Archives button", () => {
+  const lib = {
+    feeds,
+    busy: false,
+    articles: [{ ...article(1), seen: 1 }, article(2, 2), article(3, 3)],
+  };
+  expect(folderVisit("folder:Art", lib)).toBe("timeline");
+  lib.articles[1]!.seen = 1;
+  expect(folderVisit("folder:Art", lib)).toBe("caughtUp");
+  expect(folderVisit("folder:Art", lib, 1)).toBe("archives");
+  expect(folderVisit("folder:Travel", lib)).toBe("timeline");
+  expect(folderVisit("folder:Art", { ...lib, articles: [] })).toBe("timeline");
+  for (const view of ["all", "today", "saved", "history", "feed:1"]) {
+    expect(folderVisit(view, lib)).toBe("timeline");
+  }
+  lib.articles[1]!.seen = 0;
+  expect(folderVisit("folder:Art", lib)).toBe("timeline");
 });

@@ -22,9 +22,11 @@ export function folderCovers({ articles, feeds }: Library) {
   for (const [folder, group] of groups) {
     const prefs = preferences(folder);
     if (prefs.layout === "compact") continue;
-    const rows = prefs.unread ? group.filter((a) => !a.seen) : group;
+    const archived = group.every((a) => a.seen);
+    const rows =
+      prefs.unread && !archived ? group.filter((a) => !a.seen) : group;
     if (prefs.reverse) rows.reverse();
-    const position = folderPosition(folder, prefs);
+    const position = archived ? { top: 0 } : folderPosition(folder, prefs);
     const start = Math.max(
       0,
       anchorIndex(

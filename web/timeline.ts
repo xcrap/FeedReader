@@ -74,6 +74,25 @@ export function folderStory(hash: string, library: Library) {
   if (article && feed) return { view: "folder:" + feed.folder, id: article.id };
 }
 
+// Decide on entry. Recomputing this on every scroll would remove the last
+// screen as soon as the reader reached the bottom.
+export type FolderVisit = "timeline" | "caughtUp" | "archives";
+export function folderVisit(
+  view: string,
+  library: Library,
+  linkedId?: number,
+): FolderVisit {
+  if (!view.startsWith("folder:")) return "timeline";
+  const folder = view.slice(7);
+  const ids = new Set(
+    library.feeds.filter((f) => f.folder === folder).map((f) => f.id),
+  );
+  const items = library.articles.filter((a) => ids.has(a.feedId));
+  if (linkedId && items.some((a) => a.id === linkedId && a.seen))
+    return "archives";
+  return items.length && items.every((a) => a.seen) ? "caughtUp" : "timeline";
+}
+
 // Search and bulk actions always operate on the same collection.
 export function selection(
   articles: Article[],
@@ -191,13 +210,16 @@ export function useTimeline(
   slide: number,
   setSlide: (n: number) => void,
   midnight: number,
+  visit: FolderVisit,
 ) {
   const page = useRef<HTMLElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const lastTop = useRef(0);
   const restore = useRef<Position | null>(null);
   const restoringReader = useRef(false);
-  const key = positionKey(view, unread, reverse, midnight);
+  const key =
+    positionKey(view, unread, reverse, midnight) +
+    (visit === "timeline" ? "" : ":" + visit);
   // Don't briefly mount the previous folder's entire list in the new one.
   // Even a single render can start hundreds of unnecessary image requests.
   const [batch, setBatch] = useState({ key, query, limit: batchSize });
@@ -205,7 +227,14 @@ export function useTimeline(
     batch.key === key && batch.query === query ? batch.limit : batchSize;
   const hasMore = storyCount > limit;
   function remember() {
-    if (!view || query || !page.current || restore.current) return;
+    if (
+      !view ||
+      query ||
+      visit !== "timeline" ||
+      !page.current ||
+      restore.current
+    )
+      return;
     store(key, position(page.current, slide));
   }
   function jump(id?: number, fromReader = false) {
@@ -222,7 +251,10 @@ export function useTimeline(
       ? { top: 0 }
       : linked && order.includes(id)
         ? { top: 0, id, offset: 16 }
-        : read<Position>(key, { top: 0 });
+        : (restore.current ??
+          (visit === "timeline"
+            ? read<Position>(key, { top: 0 })
+            : { top: 0 }));
     if (linked)
       history.replaceState(null, "", location.pathname + location.search);
     restore.current = target;

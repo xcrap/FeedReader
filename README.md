@@ -8,6 +8,8 @@ Today brings together articles published since midnight in your browser's time z
 
 Choose list, grid or compact view. More articles appear automatically as you approach the end. On your next visit, Folio reopens the last collection at the same article. Click the current folder again to jump to the beginning.
 
+When you enter a folder with every article read, select **Archives** to browse the older stories. This keeps your Unread only preference intact. Finishing the last story while scrolling leaves that screen in place until you navigate away.
+
 Folio prepares smaller covers for up to 2,400 images across subscriptions, even when the browser is closed. It keeps a private image cache in SQLite and trims it to 384 MiB and 14 days during refresh. The browser also preloads covers around each folder's reading position unless data saving is enabled. Opening an article starts loading its inline photos.
 
 Open **Folder preferences** beside a folder title to choose its layout, sort order, unread filter and whether scrolling marks stories as read. These settings apply to the folder and its individual feeds. Preferences and scroll positions stay in this browser.
