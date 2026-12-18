@@ -1,5 +1,8 @@
 import {
-  useEffect,
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -63,6 +66,23 @@ export function IconButton({
     </button>
   );
 }
+// Keep the native dialog in the top layer until both it and its backdrop
+// have finished fading, including when a form or navigation action closes it.
+const FinishExit = createContext<(() => void) | null>(null);
+export function DialogPresence({ children }: { children: ReactNode }) {
+  const [last, setLast] = useState(children);
+  if (children && children !== last) setLast(children);
+  const release = useCallback(() => setLast(null), []);
+  return (
+    <FinishExit.Provider value={children ? null : release}>
+      {children || last}
+    </FinishExit.Provider>
+  );
+}
+export function useDialogClosing() {
+  return !!useContext(FinishExit);
+}
+
 export function Modal({
   title,
   children,
@@ -75,25 +95,43 @@ export function Modal({
   className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  const finish = useContext(FinishExit);
+  useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();
   }, []);
+  useLayoutEffect(() => {
+    if (!finish) return;
+    const dialog = ref.current!;
+    let active = true;
+    const transitions = dialog
+      .getAnimations()
+      .map((animation) => animation.finished);
+    // A rapid reversal can cancel an entry transition. Wait only for our
+    // own surface, never for a spinner or for content loading inside it.
+    void Promise.allSettled(transitions).then(() => {
+      if (active) finish();
+    });
+    return () => {
+      active = false;
+    };
+  }, [finish]);
   return (
     <dialog
       ref={ref}
       aria-label={title}
+      data-closing={finish ? "" : undefined}
       className={className}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        if (!finish) onClose();
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!finish && e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="dialog-content">
+      <div className="dialog-content" inert={!!finish}>
         <div className="modal-bar">
           <h2>{title}</h2>
           <IconButton label="Close" onClick={onClose}>

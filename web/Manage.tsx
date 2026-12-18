@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -10,7 +10,15 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { api, Modal, SourceIcon, Spinner, time, type Feed } from "./common";
+import {
+  api,
+  Modal,
+  SourceIcon,
+  Spinner,
+  time,
+  type Article,
+  type Feed,
+} from "./common";
 import "./health.css";
 
 type Panel = "add" | "settings" | Feed;
@@ -33,6 +41,7 @@ function lastSuccess(feed: Feed) {
 
 export default function Manage({
   feeds,
+  articles,
   panel,
   close,
   changed,
@@ -43,6 +52,7 @@ export default function Manage({
   syncing,
 }: {
   feeds: Feed[];
+  articles: Article[];
   panel: Panel;
   close: () => void;
   changed: (id?: number) => void;
@@ -149,6 +159,29 @@ export default function Manage({
       )}
     </div>
   );
+  const latest = useMemo(() => {
+    const dates = new Map<number, number>();
+    for (const { feedId, published } of articles)
+      dates.set(feedId, Math.max(dates.get(feedId) ?? 0, published));
+    return dates;
+  }, [articles]);
+  function activity(feed: Feed) {
+    if (!feed.lastSuccess || feed.error) return null;
+    const date = latest.get(feed.id);
+    if (date && Date.now() - date < 90 * 86400000) return null;
+    return (
+      <span className="health-activity">
+        {date
+          ? "Latest article " +
+            new Date(date).toLocaleDateString("en", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+            })
+          : "No articles yet"}
+      </span>
+    );
+  }
   const broken = feeds.filter((f) => f.error).length;
   const query = filter.trim().toLowerCase();
   const matches = feeds.filter(
@@ -247,6 +280,7 @@ export default function Manage({
                       <TriangleAlert aria-label="Unavailable" /> {f.error}
                     </span>
                   )}
+                  {activity(f)}
                   <span>{lastSuccess(f)}</span>
                 </span>
                 <small title={f.folder}>{f.folder}</small>
@@ -292,6 +326,7 @@ export default function Manage({
                       new Date(status.lastSuccess).toLocaleString()
                     : lastSuccess(status)}
                 </small>
+                {activity(status)}
                 {status.error && status.checked > 0 && (
                   <small>
                     Last attempt {new Date(status.checked).toLocaleString()}

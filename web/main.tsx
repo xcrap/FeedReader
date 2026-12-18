@@ -45,6 +45,7 @@ import {
   SourceIcon,
   Spinner,
   Modal,
+  DialogPresence,
   type Action,
   type Article,
   type Feed,
@@ -472,7 +473,12 @@ function Workspace({ user }: { user: User }) {
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (panel || editingPrefs) return;
+      if (
+        panel ||
+        editingPrefs ||
+        document.querySelector("dialog[data-closing]")
+      )
+        return;
       if ((e.metaKey || e.ctrlKey) && e.key === "k" && !current) {
         e.preventDefault();
         focusSearch();
@@ -486,7 +492,7 @@ function Workspace({ user }: { user: User }) {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "Escape" && !current) {
+      if (e.key === "Escape" && !current && !drawer) {
         setDrawer(false);
         setQuery("");
       }
@@ -668,17 +674,18 @@ function Workspace({ user }: { user: User }) {
   });
   return (
     <div className={"workspace" + (collapsed ? " collapsed" : "")}>
-      {!isMobile
-        ? !collapsed && sidebar
-        : drawer && (
-            <Modal
-              title="Navigation"
-              className="drawer"
-              onClose={() => setDrawer(false)}
-            >
-              {sidebar}
-            </Modal>
-          )}
+      {!isMobile && !collapsed && sidebar}
+      <DialogPresence>
+        {isMobile && drawer && (
+          <Modal
+            title="Navigation"
+            className="drawer"
+            onClose={() => setDrawer(false)}
+          >
+            {sidebar}
+          </Modal>
+        )}
+      </DialogPresence>
       <main
         ref={page}
         className="page"
@@ -904,51 +911,58 @@ function Workspace({ user }: { user: User }) {
           )}
         </div>
       </main>
-      {editingPrefs && (
-        <FolderPreferences
-          prefs={prefs}
-          folder={folder}
-          change={changePrefs}
-          close={() => setEditingPrefs(false)}
-        />
-      )}
-      {panel && (
-        <Manage
-          panel={panel}
-          syncing={data.busy}
-          reload={() => void load()}
-          folder={folder}
-          feeds={feeds}
-          email={user.email}
-          notify={notify}
-          close={() => setPanel(null)}
-          changed={(id) => {
-            setPanel(null);
-            setDrawer(false);
-            remember();
-            void load(id ? "feed:" + id : "all");
-          }}
-        />
-      )}
-      {current && reading && (
-        <Reader
-          article={current}
-          feed={feedsByID.get(current.feedId)!}
-          act={(action) => void act([current.id], action)}
-          onLoaded={(id) => {
-            if (unread) setPassed((prev) => new Set([...prev, id]));
-            act([id], "open");
-          }}
-          close={() => {
-            jump(current.id, true);
-            setReading(undefined);
-          }}
-          prev={readerIndex > 0 ? () => skip(-1) : undefined}
-          next={
-            readerIndex < reading.order.length - 1 ? () => skip(1) : undefined
-          }
-        />
-      )}
+      <DialogPresence>
+        {editingPrefs && (
+          <FolderPreferences
+            prefs={prefs}
+            folder={folder}
+            change={changePrefs}
+            close={() => setEditingPrefs(false)}
+          />
+        )}
+      </DialogPresence>
+      <DialogPresence>
+        {panel && (
+          <Manage
+            panel={panel}
+            syncing={data.busy}
+            reload={() => void load()}
+            folder={folder}
+            feeds={feeds}
+            articles={articles}
+            email={user.email}
+            notify={notify}
+            close={() => setPanel(null)}
+            changed={(id) => {
+              setPanel(null);
+              setDrawer(false);
+              remember();
+              void load(id ? "feed:" + id : "all");
+            }}
+          />
+        )}
+      </DialogPresence>
+      <DialogPresence>
+        {current && reading && (
+          <Reader
+            article={current}
+            feed={feedsByID.get(current.feedId)!}
+            act={(action) => void act([current.id], action)}
+            onLoaded={(id) => {
+              if (unread) setPassed((prev) => new Set([...prev, id]));
+              act([id], "open");
+            }}
+            close={() => {
+              jump(current.id, true);
+              setReading(undefined);
+            }}
+            prev={readerIndex > 0 ? () => skip(-1) : undefined}
+            next={
+              readerIndex < reading.order.length - 1 ? () => skip(1) : undefined
+            }
+          />
+        )}
+      </DialogPresence>
       {notice && (
         <div role="status" className="toast">
           {notice.message}

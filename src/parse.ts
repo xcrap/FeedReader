@@ -161,6 +161,33 @@ function newest<T extends { published: number }>(entries: T[]) {
   return [...entries.slice(0, articleLimit - tail), ...entries.slice(-tail)];
 }
 
+function articleFields(
+  link: string,
+  title: string,
+  html: string,
+  cover?: string,
+  thumbnail?: string,
+) {
+  const dom = load(html.slice(0, 180_000));
+  const { body, firstImage } = articleHtml(html, link);
+  const image = photoUrl(link, cover, firstImage, thumbnail);
+  dom("script,style,noscript").remove();
+  const snippet = dom
+    .text()
+    .replace(/\s+/g, " ")
+    .replace(/\[\s*Read More\s*\]|The post .*? appeared first on .+$/gi, "")
+    .trim()
+    .slice(0, 450);
+  const name = plain(title) || snippet.slice(0, 100) || new URL(link).hostname;
+  return {
+    title: name.slice(0, 450),
+    link,
+    body,
+    snippet: snippet === "Comments" ? "" : snippet,
+    image,
+  };
+}
+
 export function parseFeed(xml: string, base: string) {
   const $ = load(xml, { xml: true });
   const channel = $("rss > channel, feed, rdf\\:RDF > channel").first();
@@ -209,42 +236,118 @@ export function parseFeed(xml: string, base: string) {
           : field("content")) ||
         field("description") ||
         field("summary");
-      const dom = load(html.slice(0, 180_000));
-      const { body, firstImage } = articleHtml(html, link);
-      const image = photoUrl(
-        link,
-        item
-          .find(
-            'media\\:content:not([medium="video"]):not([type^="video"]), enclosure[type^="image"]',
-          )
-          .first()
-          .attr("url"),
-        firstImage,
-        item.find("media\\:thumbnail").first().attr("url"),
-      );
-      dom("script,style,noscript").remove();
-      const snippet = dom
-        .text()
-        .replace(/\s+/g, " ")
-        .replace(/\[\s*Read More\s*\]|The post .*? appeared first on .+$/gi, "")
-        .trim()
-        .slice(0, 450);
-      const name =
-        plain(field("title")) ||
-        snippet.slice(0, 100) ||
-        new URL(link).hostname;
       return {
-        title: name.slice(0, 450),
-        link,
+        ...articleFields(
+          link,
+          field("title"),
+          html,
+          item
+            .find(
+              'media\\:content:not([medium="video"]):not([type^="video"]), enclosure[type^="image"]',
+            )
+            .first()
+            .attr("url"),
+          item.find("media\\:thumbnail").first().attr("url"),
+        ),
         guid,
-        body,
-        snippet: snippet === "Comments" ? "" : snippet,
-        image,
         published,
       };
     },
   );
   return { title, site, items, url: base };
+}
+
+type Parsed = ReturnType<typeof parseFeed>;
+const stringValue = (x: unknown) => (typeof x === "string" ? x : "");
+
+// An explicit public posts endpoint can work when the site's XML generator
+// fails. Keep the same sanitizer, link rules and image proxy as for RSS.
+export function wordpressPosts(text: string, url: string): Parsed {
+  const { origin, hostname, pathname } = new URL(url);
+  const rows = JSON.parse(text);
+  if (!pathname.endsWith("/wp-json/wp/v2/posts") || !Array.isArray(rows))
+    throw new Error("No RSS or Atom feed found");
+  const items: Parsed["items"] = [];
+  for (const post of rows.slice(0, articleLimit)) {
+    if (
+      post?.status !== "publish" ||
+      post.type !== "post" ||
+      post.content?.protected
+    )
+      continue;
+    const link = webUrl(stringValue(post.link));
+    const published = Date.parse(stringValue(post.date_gmt) + "Z");
+    if (!link || new URL(link).origin !== origin || !Number.isFinite(published))
+      continue;
+    const media = post._embedded?.["wp:featuredmedia"]?.[0];
+    const html =
+      stringValue(post.content?.rendered) ||
+      stringValue(post.excerpt?.rendered);
+    items.push({
+      ...articleFields(
+        link,
+        stringValue(post.title?.rendered),
+        html,
+        stringValue(media?.source_url),
+      ),
+      published: Math.min(Date.now(), published),
+      guid: link,
+    });
+  }
+  if (!items.length) throw new Error("No RSS or Atom feed found");
+  return { title: hostname, site: origin + "/", url, items };
+}
+
+// Some photo sections publish only dated, illustrated links. Use the public
+// listing itself, without fetching article bodies or following unrelated links.
+export function datedSection($: ReturnType<typeof load>, url: string): Parsed {
+  const { origin, pathname } = new URL(url);
+  const title =
+    $("main h1").first().text().trim() || $("title").first().text().trim();
+  const stories = new Map<string, Parsed["items"][number]>();
+  if (
+    !title ||
+    pathname === "/" ||
+    /\/(?:rss|atom|feed)(?:\/|\.|$)/i.test(pathname)
+  )
+    throw new Error("No RSS or Atom feed found");
+  for (const element of $("main a[href][aria-label]:has(h2):has(img)")
+    .slice(0, articleLimit)
+    .toArray()) {
+    const card = $(element);
+    const link = webUrl(card.attr("href"), url);
+    if (!link || new URL(link).origin !== origin || stories.has(link)) continue;
+    const date = /^\/(20\d\d)\/(\d\d)\/(\d\d)\/.+/.exec(new URL(link).pathname);
+    if (!date) continue;
+    const day = date.slice(1).join("-");
+    const published = Date.parse(day);
+    if (
+      !Number.isFinite(published) ||
+      new Date(published).toISOString().slice(0, 10) !== day ||
+      published > Date.now()
+    )
+      continue;
+    const headline = card.find("h2").first().text().trim();
+    if (!headline) continue;
+    const image = card.find("img").first();
+    const summary = card.find(".deck,p").first().text().trim().slice(0, 450);
+    stories.set(link, {
+      link,
+      title: headline.slice(0, 450),
+      snippet: summary,
+      body: "",
+      image: photoUrl(link, image.attr("data-src"), image.attr("src")),
+      published,
+      guid: link,
+    });
+  }
+  if (stories.size < 3) throw new Error("No RSS or Atom feed found");
+  return {
+    title: title.slice(0, 200),
+    site: url,
+    url,
+    items: [...stories.values()],
+  };
 }
 
 export async function fetchFeed(
@@ -253,6 +356,12 @@ export async function fetchFeed(
 ): Promise<ReturnType<typeof parseFeed>> {
   const result = await download(url, 10_000_000);
   const text = result.body.toString("utf8");
+  if (
+    result.url === url &&
+    result.type === "application/json" &&
+    new URL(url).pathname.endsWith("/wp-json/wp/v2/posts")
+  )
+    return wordpressPosts(text, url);
   if (
     discover &&
     /<html[\s>]/i.test(text.slice(0, 1200)) &&
@@ -268,6 +377,7 @@ export async function fetchFeed(
       result.url,
     );
     if (next && next !== url) return fetchFeed(next, false);
+    if (!next && result.url === url) return datedSection($, url);
   }
   return { ...parseFeed(text, result.url), url };
 }

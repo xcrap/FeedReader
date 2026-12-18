@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import {
   Modal,
+  useDialogClosing,
   api,
   time,
   Picture,
@@ -95,7 +96,10 @@ type ReaderContentProps = {
 function ReaderContent({ article: a, onLoaded }: ReaderContentProps) {
   const [result, setResult] = useState<ArticleBody | "error" | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const reportLoaded = useEffectEvent(onLoaded);
+  const closing = useDialogClosing();
+  const reportLoaded = useEffectEvent((id: number) => {
+    if (!closing) onLoaded(id);
+  });
   useEffect(() => {
     let active = true;
     api<ArticleBody>("articles/" + a.id).then(

@@ -59,6 +59,7 @@
   gap: 2px;
   overflow-wrap: anywhere;
 }
+.health-activity,
 .health-summary > span:last-child,
 .health-empty {
   font-size: 12px;

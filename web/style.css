@@ -7,6 +7,9 @@
 }
 :root {
   color-scheme: dark;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --dialog-duration: 250ms;
   --bg: #101112;
   --panel: #17181a;
   --line: #292b2e;
@@ -876,10 +879,40 @@ dialog {
   overflow: auto;
   max-height: 92dvh;
   box-shadow: 0 20px 100px #0007;
+  transition:
+    opacity var(--dialog-duration) var(--ease-out),
+    transform var(--dialog-duration) var(--ease-out);
 }
 dialog::backdrop {
   background: #050608a8;
   backdrop-filter: blur(6px);
+  transition: opacity var(--dialog-duration) var(--ease-out);
+}
+dialog.drawer {
+  transition-timing-function: var(--ease-drawer);
+}
+dialog[data-closing],
+dialog[data-closing]::backdrop {
+  opacity: 0;
+  transition-duration: 200ms;
+}
+dialog[data-closing] {
+  transform: scale(0.96);
+}
+dialog.drawer[data-closing] {
+  transform: translateX(-100%);
+}
+@starting-style {
+  dialog[open],
+  dialog[open]::backdrop {
+    opacity: 0;
+  }
+  dialog[open] {
+    transform: scale(0.96);
+  }
+  dialog.drawer[open] {
+    transform: translateX(-100%);
+  }
 }
 .dialog-content {
   padding: 23px;
@@ -1026,7 +1059,7 @@ dialog::backdrop {
 }
 .reading {
   overflow: auto;
-  max-height: calc(90dvh - 60px);
+  height: min(940px, calc(90dvh - 60px));
   padding: 36px 8% 60px;
   border-top: 1px solid var(--line);
   overscroll-behavior: contain;
@@ -1476,6 +1509,11 @@ dialog::backdrop {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  dialog[open],
+  dialog[open]::backdrop {
+    transform: none !important;
+    transition: opacity 150ms var(--ease-out) !important;
+  }
   * {
     transition: none !important;
     animation: none !important;

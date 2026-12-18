@@ -65,6 +65,10 @@ Open [localhost:3999](http://localhost:3999). Rebuild after editing the interfac
 
 Select **Add feed** and enter a site or direct feed address. Choose an existing folder or enter a new name. In **Settings**, select a subscription to rename it, change its address, move it or remove it. Removal deletes that feed's articles and bookmarks.
 
+For a publisher without usable XML, Folio can also read a public WordPress posts endpoint or a photo section with illustrated links dated in the URL. Section entries use the visible headline, summary and image. Read original takes you to the publisher. These sources depend on the publisher keeping its current format.
+
+Feed health distinguishes a successful connection from a recently published article. It shows when a source has no articles or its newest article is over 90 days old.
+
 Use **Settings** and select **Unavailable** to see failed sources, reasons and the last successful check when known. Retry one source or all failed feeds. You can rename and move a source while it is offline. When changing its address, preview the new feed before saving. Folio keeps bookmarks and reading history with that subscription.
 
 Import or export subscriptions in OPML from Settings. For an initial import from disk, run `bun run import /path/to/subscriptions.opml`. The importer keeps one folder per unique address and skips duplicates. OPML carries subscriptions only. To back up articles and reading history, use the SQLite backup command on `data/library.sqlite` and protect the resulting file.
