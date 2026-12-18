@@ -24,25 +24,41 @@ function store(key: string, value: unknown) {
     // Browsers can disable site storage. Reading should still work.
   }
 }
-export function preferences(folder: string): Preferences {
+// Older versions wrote unread:false even when only the layout changed.
+// Keep the old value for individual feeds and track explicit choices from now on.
+type StoredPreferences = Partial<Preferences> & { unreadOnly?: boolean };
+export function preferences(
+  folder: string,
+  individualFeed = false,
+): Preferences {
   let layout = "list";
   try {
     layout = localStorage.getItem("layout") || layout;
   } catch {}
-  const prefs = folder
-    ? read<Partial<Preferences>>("folder:" + folder, {})
-    : {};
+  const prefs = folder ? read<StoredPreferences>("folder:" + folder, {}) : {};
   const view = prefs.layout || layout;
   return {
     layout: view === "grid" || view === "compact" ? view : "list",
     reverse: prefs.reverse === true,
-    unread: prefs.unread === true,
+    unread:
+      prefs.unreadOnly ?? (individualFeed ? prefs.unread === true : !!folder),
     autoRead: prefs.autoRead !== false,
   };
 }
-export function savePreferences(folder: string, prefs: Preferences) {
-  if (folder) store("folder:" + folder, prefs);
-  else {
+export function savePreferences(
+  folder: string,
+  prefs: Preferences,
+  filterChanged = true,
+) {
+  if (folder) {
+    const key = "folder:" + folder;
+    const previous = read<StoredPreferences>(key, {});
+    store(key, {
+      ...prefs,
+      unread: previous.unread,
+      unreadOnly: filterChanged ? prefs.unread : previous.unreadOnly,
+    });
+  } else {
     try {
       localStorage.setItem("layout", prefs.layout);
     } catch {}
@@ -77,6 +93,16 @@ export function folderStory(hash: string, library: Library) {
 // Decide on entry. Recomputing this on every scroll would remove the last
 // screen as soon as the reader reached the bottom.
 export type FolderVisit = "timeline" | "caughtUp" | "archives";
+export function visibleArticles(
+  articles: Article[],
+  visit: FolderVisit,
+  unread: boolean,
+  passed: ReadonlySet<number>,
+) {
+  if (visit === "caughtUp") return [];
+  if (visit === "archives") return articles.filter((a) => a.seen);
+  return articles.filter((a) => !unread || !a.seen || passed.has(a.id));
+}
 export function folderVisit(
   view: string,
   library: Library,

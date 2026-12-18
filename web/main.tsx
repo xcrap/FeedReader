@@ -67,6 +67,7 @@ import {
   savePreferences,
   selection,
   useTimeline,
+  visibleArticles,
   visibleStory,
   type FolderVisit,
   type Preferences,
@@ -150,7 +151,8 @@ function Workspace({ user }: { user: User }) {
   const [prefs, setPrefs] = useState(() => preferences(""));
   const [visit, setVisit] = useState<FolderVisit>("timeline");
   const { layout, reverse, autoRead } = prefs;
-  const unread = visit === "timeline" && prefs.unread;
+  const folderSearch = view.startsWith("folder:") && !!query.trim();
+  const unread = visit === "timeline" && prefs.unread && !folderSearch;
   const [editingPrefs, setEditingPrefs] = useState(false);
   const [panel, setPanel] = useState<"settings" | "add" | Feed | null>(null);
   const [notice, setNotice] = useState<{
@@ -203,7 +205,7 @@ function Workspace({ user }: { user: User }) {
           setView(start);
           setQuery("");
           const parent = folderOf(start, response.feeds);
-          setPrefs(preferences(parent));
+          setPrefs(preferences(parent, start.startsWith("feed:")));
           if (start.startsWith("feed:") && parent)
             setExpanded((prev) => Array.from(new Set([...prev, parent])));
           initialized.current = true;
@@ -287,19 +289,30 @@ function Workspace({ user }: { user: User }) {
   const matching = selection(articles, feedsByID, view, midnight, searchTerm);
   const subset = matching.filter((a) => !data.pending.has(a.id));
   const hasUnread = subset.some((a) => !a.seen);
-  const caughtUp =
-    visit === "caughtUp" && !searchTerm && !hasUnread && subset.length > 0;
+  const hasRead = subset.some((a) => a.seen);
+  const inArchives = visit === "archives" && !searchTerm;
   useLayoutEffect(() => {
-    if (visit === "caughtUp" && hasUnread) setVisit("timeline");
-  }, [visit, hasUnread]);
+    if (hasUnread && (visit === "caughtUp" || (inArchives && !hasRead)))
+      setVisit("timeline");
+  }, [visit, hasUnread, inArchives, hasRead]);
   const arrivals = matching.filter(
     (a) => data.pending.has(a.id) && (!unread || !a.seen),
   );
   // Keep scrolled rows in place until the next visit so Unread only doesn't
   // shift the next article or replace a highlight while scrolling.
-  const sorted = caughtUp
-    ? []
-    : subset.filter((a) => !unread || !a.seen || passed.has(a.id));
+  const sorted = visibleArticles(
+    subset,
+    folderSearch ? "timeline" : visit,
+    unread,
+    passed,
+  );
+  const caughtUp =
+    !!folder &&
+    !searchTerm &&
+    !hasUnread &&
+    subset.length > 0 &&
+    !sorted.length;
+  const canArchive = !!folder && unread && hasRead;
   if (reverse) sorted.reverse();
   const numCards = width >= 1840 ? 4 : width >= 1130 ? 3 : width >= 640 ? 2 : 1;
   const picks: Article[] = [],
@@ -366,6 +379,7 @@ function Workspace({ user }: { user: User }) {
   const notify = (message: string, undo?: () => void) =>
     setNotice({ message, undo });
   function reveal() {
+    if (folder) setPassed(new Set());
     setVisit("timeline");
     const firstNew = reverse ? arrivals.at(-1) : arrivals[0];
     jump(!reverse && firstNew === matching[0] ? undefined : firstNew?.id);
@@ -375,18 +389,23 @@ function Workspace({ user }: { user: User }) {
   function changePrefs(update: Partial<Preferences>) {
     remember();
     const next = { ...prefs, ...update };
-    savePreferences(prefFolder, next);
+    savePreferences(prefFolder, next, update.unread !== undefined);
     setPrefs(next);
   }
   function goto(target: string) {
     remember();
     if (view === target && !query) jump();
+    setPassed(new Set());
     setVisit(folderVisit(target, data));
     setView(target);
     setQuery("");
     setDrawer(false);
-    setPrefs(preferences(folderOf(target, feeds)));
+    setPrefs(preferences(folderOf(target, feeds), target.startsWith("feed:")));
     setData((prev) => ({ ...prev, pending: new Set() }));
+  }
+  function showArchives() {
+    remember();
+    setVisit("archives");
   }
   const focusSearch = () => {
     if (isMobile) setDrawer(true);
@@ -452,6 +471,7 @@ function Workspace({ user }: { user: User }) {
     lastTop.current = top;
     if (
       !autoRead ||
+      inArchives ||
       distance < 0 ||
       (distance === 0 && !downwardGesture) ||
       reading ||
@@ -786,8 +806,8 @@ function Workspace({ user }: { user: User }) {
                     : view === "today"
                       ? dateText
                       : currentFeed?.error ||
-                        subset.length +
-                          (subset.length === 1 ? " article" : " articles")}
+                        sorted.length +
+                          (sorted.length === 1 ? " article" : " articles")}
                 </span>
               )}
             </div>
@@ -826,7 +846,7 @@ function Workspace({ user }: { user: User }) {
               >
                 <RefreshCw className={data.busy ? "spinning" : ""} />
               </IconButton>
-              {!caughtUp && (
+              {!caughtUp && !inArchives && (
                 <button
                   className="button mark"
                   disabled={!hasUnread}
@@ -853,7 +873,7 @@ function Workspace({ user }: { user: User }) {
             </div>
           ) : caughtUp ? (
             <div className="caught-up">
-              <button className="button" onClick={() => setVisit("archives")}>
+              <button className="button" onClick={showArchives}>
                 <Archive aria-hidden="true" />
                 Archives
               </button>
@@ -898,7 +918,7 @@ function Workspace({ user }: { user: User }) {
               <section>
                 <div className="section-title latest">
                   <h2>
-                    {visit === "archives" && !searchTerm
+                    {inArchives
                       ? "Archives"
                       : reverse
                         ? "Oldest"
@@ -909,16 +929,30 @@ function Workspace({ user }: { user: User }) {
                             : "Latest"}
                   </h2>
                   <div className="filters">
-                    {visit === "timeline" && (
-                      <button
-                        className="unread"
-                        role="switch"
-                        aria-checked={unread}
-                        onClick={() => changePrefs({ unread: !unread })}
-                      >
-                        <span />
-                        Unread only
+                    {canArchive ? (
+                      <button className="unread" onClick={showArchives}>
+                        <Archive size={16} aria-hidden="true" />
+                        Archives
                       </button>
+                    ) : inArchives && hasUnread ? (
+                      <button className="unread" onClick={() => goto(view)}>
+                        <Inbox size={16} aria-hidden="true" />
+                        Unread
+                      </button>
+                    ) : (
+                      visit === "timeline" &&
+                      !folderSearch &&
+                      !(folder && unread) && (
+                        <button
+                          className="unread"
+                          role="switch"
+                          aria-checked={unread}
+                          onClick={() => changePrefs({ unread: !unread })}
+                        >
+                          <span />
+                          Unread only
+                        </button>
+                      )
                     )}
                     <IconButton
                       label={reverse ? "Newest first" : "Oldest first"}
@@ -964,7 +998,7 @@ function Workspace({ user }: { user: User }) {
                       >
                         Add feed
                       </button>
-                    ) : unread ? (
+                    ) : unread && !folder ? (
                       <button onClick={() => changePrefs({ unread: false })}>
                         Show all
                       </button>

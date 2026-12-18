@@ -12,6 +12,7 @@ import {
   preferences,
   savePreferences,
   selection,
+  visibleArticles,
   type Snapshot,
 } from "../web/timeline";
 
@@ -122,8 +123,33 @@ test("folder preferences persist separately, apply to child feeds and recover fr
       layout: "list",
       autoRead: true,
       reverse: false,
-      unread: false,
+      unread: true,
     });
+    expect(preferences("").unread).toBeFalse();
+    storage.set(
+      "folio:folder:Travel",
+      JSON.stringify({
+        layout: "grid",
+        unread: false,
+        autoRead: false,
+        reverse: false,
+      }),
+    );
+    const migrated = preferences("Travel");
+    expect(migrated).toEqual({
+      layout: "grid",
+      unread: true,
+      autoRead: false,
+      reverse: false,
+    });
+    expect(preferences("Travel", true).unread).toBeFalse();
+    savePreferences("Travel", { ...migrated, layout: "list" }, false);
+    expect(preferences("Travel").unread).toBeTrue();
+    expect(preferences("Travel", true).unread).toBeFalse();
+    savePreferences("Travel", { ...migrated, unread: false });
+    expect(preferences("Travel").unread).toBeFalse();
+    savePreferences("Travel", migrated);
+    expect(preferences("Travel", true).unread).toBeTrue();
     const items = Array.from({ length: 40 }, (_, i) => ({
       ...article(i + 1, i < 20 ? 1 : 3),
       image: true,
@@ -153,6 +179,32 @@ test("folder preferences persist separately, apply to child feeds and recover fr
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
+});
+
+test("three unread stories stay together and a previous archive position cannot skip them", () => {
+  const items = Array.from({ length: 139 }, (_, i) => ({
+    ...article(i + 1, 1 + (i % 2)),
+    seen: Number(![1, 16, 98].includes(i + 1)),
+  }));
+  const lib = { articles: items, feeds, busy: false };
+  const visit = folderVisit("folder:Art", lib);
+  const rows = visibleArticles(items, visit, true, new Set());
+  expect(rows.map((a) => a.id)).toEqual([1, 16, 98]);
+  expect(
+    anchorIndex(
+      { id: 137, next: 138, top: 6500 },
+      rows.map((a) => a.id),
+    ),
+  ).toBe(-1);
+  const archive = visibleArticles(items, "archives", false, new Set());
+  expect(archive).toHaveLength(136);
+  expect(archive.every((a) => a.seen)).toBeTrue();
+  items[0]!.seen = 1;
+  expect(visibleArticles(items, visit, true, new Set([1]))).toHaveLength(3);
+  expect(
+    visibleArticles(items, visit, true, new Set()).map((a) => a.id),
+  ).toEqual([16, 98]);
+  expect(visibleArticles(items, visit, false, new Set())).toHaveLength(139);
 });
 
 test("deep restoration leaves more than a viewport of compact rows to scroll into", () => {

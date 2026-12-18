@@ -76,7 +76,7 @@ export function FolderPreferences({
             change({
               layout: "list",
               reverse: false,
-              unread: false,
+              unread: true,
               autoRead: true,
             })
           }
