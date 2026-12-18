@@ -52,7 +52,7 @@ import {
   type Library,
 } from "./common";
 import { articleQueue } from "./writes";
-import { crossedUnread, groupUnread } from "./read";
+import { atFeedEnd, crossedUnread, groupUnread } from "./read";
 import { FolderPreferences, Layout } from "./Preferences";
 import {
   folderOf,
@@ -161,6 +161,7 @@ function Workspace({ user }: { user: User }) {
   const version = useRef(0);
   const initialized = useRef(false);
   const manualUnread = useRef(new Set<number>());
+  const touchStart = useRef<number | null>(null);
   const [passed, setPassed] = useState<Set<number>>(() => new Set());
   const [writes] = useState(() =>
     articleQueue(
@@ -310,7 +311,7 @@ function Workspace({ user }: { user: User }) {
       : [];
   const stories = sorted.filter((a) => !highlights.includes(a));
   const order = [...highlights, ...stories].map((a) => a.id);
-  const { page, end, lastTop, limit, jump, remember } = useTimeline(
+  const { page, end, lastTop, limit, hasMore, jump, remember } = useTimeline(
     first ? "" : view,
     query,
     unread,
@@ -418,26 +419,34 @@ function Workspace({ user }: { user: User }) {
       notify("Could not refresh feeds");
     }
   }
-  function trackScroll() {
+  // A short list or a restored last screen cannot scroll any farther.
+  // Only an explicit downward gesture may finish it without movement.
+  function trackScroll(downwardGesture = false) {
     const root = page.current;
     if (!root) return;
     const top = Math.max(0, root.scrollTop);
     const distance = top - lastTop.current;
+    if (downwardGesture && distance !== 0) return;
     lastTop.current = top;
     if (
       !autoRead ||
-      distance <= 0 ||
+      distance < 0 ||
+      (distance === 0 && !downwardGesture) ||
       reading ||
       (isMobile && drawer) ||
       panel ||
       editingPrefs ||
-      document.hidden
+      document.hidden ||
+      !hasUnread
     )
       return;
+    const finish = atFeedEnd(root, hasMore);
+    if (downwardGesture && !finish) return;
     const ids = crossedUnread(
       root.getElementsByTagName("article"),
       root.getBoundingClientRect().top,
       distance,
+      finish,
     ).filter((id) => !manualUnread.current.has(id));
     if (!ids.length) return;
     if (unread) setPassed((prev) => new Set([...prev, ...ids]));
@@ -691,7 +700,28 @@ function Workspace({ user }: { user: User }) {
         className="page"
         tabIndex={0}
         aria-label={title}
-        onScroll={trackScroll}
+        onScroll={() => trackScroll()}
+        onWheel={(e) => {
+          if (e.deltaY > 0 && !e.ctrlKey && !e.shiftKey) trackScroll(true);
+        }}
+        onTouchStart={(e) => {
+          touchStart.current =
+            e.touches.length === 1 ? e.touches[0]!.clientY : null;
+        }}
+        onTouchEnd={(e) => {
+          const start = touchStart.current;
+          touchStart.current = null;
+          if (start !== null && start - e.changedTouches[0]!.clientY > 24)
+            trackScroll(true);
+        }}
+        onKeyDown={(e) => {
+          if (
+            e.target === e.currentTarget &&
+            !e.shiftKey &&
+            ["End", "PageDown", "ArrowDown", " "].includes(e.key)
+          )
+            trackScroll(true);
+        }}
       >
         {!!arrivals.length && (
           <div className="arrivals" role="status">
@@ -903,7 +933,7 @@ function Workspace({ user }: { user: User }) {
                     )}
                   </div>
                 )}
-                {limit < stories.length && (
+                {hasMore && (
                   <div ref={end} className="timeline-end" aria-hidden="true" />
                 )}
               </section>

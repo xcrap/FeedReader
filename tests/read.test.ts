@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { crossedUnread, groupUnread } from "../web/read";
+import { atFeedEnd, crossedUnread, groupUnread } from "../web/read";
 
 function articles(bottoms: number[], seen: number[] = []) {
   return bottoms.map((bottom, i) => ({
@@ -31,4 +31,33 @@ test("folder counters select only unread ids within their child feeds", () => {
   ]);
   expect([1, 2, 5].flatMap((id) => byFeed.get(id) ?? [])).toEqual([2, 3]);
   expect(byFeed.get(3)).toEqual([4]);
+});
+
+test("the last two visible rows in a three column grid finish with the scroll", () => {
+  const page = { scrollHeight: 4599, clientHeight: 958, scrollTop: 3641 };
+  const rows = articles(
+    [-540, -540, -540, -48, -48, -48, 401, 401, 401, 875, 875, 875],
+    [1, 2, 3, 4, 5, 6],
+  );
+  expect(atFeedEnd(page, false)).toBe(true);
+  expect(crossedUnread(rows, 0, 20, atFeedEnd(page, false))).toEqual([
+    7, 8, 9, 10, 11, 12,
+  ]);
+  expect(crossedUnread(rows, 0, 20, atFeedEnd(page, true))).toEqual([]);
+  expect(atFeedEnd({ ...page, scrollTop: 3640.5 }, false)).toBe(true);
+  expect(atFeedEnd({ ...page, scrollTop: 3637 }, false)).toBe(false);
+});
+test("a fast scroll to the end includes crossed and final rows, never earlier rows", () => {
+  const rows = articles([-801, -800, -799, 0, 160, 590, 800], [5]);
+  expect(crossedUnread(rows, 0, 800, true)).toEqual([3, 4, 6, 7]);
+  expect(crossedUnread(rows, 0, -1, true)).toEqual([]);
+});
+test("a deliberate scroll on a short or restored final screen only finishes visible rows", () => {
+  const page = { scrollTop: 0, scrollHeight: 900, clientHeight: 900 };
+  const rows = articles([160, 300, 650], [2]);
+  expect(crossedUnread(rows, 0, 0)).toEqual([]);
+  expect(crossedUnread(rows, 0, 0, atFeedEnd(page, false))).toEqual([1, 3]);
+  expect(crossedUnread(articles([-40, 20, 85, 130]), 20, 0, true)).toEqual([
+    3, 4,
+  ]);
 });

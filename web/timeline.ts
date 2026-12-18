@@ -279,5 +279,5 @@ export function useTimeline(
     observer.observe(target);
     return () => observer.disconnect();
   }, [limit, hasMore, key, query]);
-  return { page, end, lastTop, limit, jump, remember };
+  return { page, end, lastTop, limit, hasMore, jump, remember };
 }

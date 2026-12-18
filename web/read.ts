@@ -1,3 +1,14 @@
+// scrollTop can be fractional even though the two heights are integers.
+// The bottom of a partially rendered timeline is only a loading boundary.
+export function atFeedEnd(
+  page: Pick<HTMLElement, "scrollTop" | "clientHeight" | "scrollHeight">,
+  hasMore: boolean,
+) {
+  return (
+    !hasMore && page.scrollHeight - page.clientHeight - page.scrollTop <= 1
+  );
+}
+
 // Article bottoms are ordered in every layout. Equal bottoms form one grid row.
 // Only measure the rows crossed by this scroll, even after a large jump.
 export function crossedUnread(
@@ -7,9 +18,10 @@ export function crossedUnread(
   }>,
   top: number,
   distance: number,
+  finish = false,
 ) {
   const ids: number[] = [];
-  if (distance <= 0) return ids;
+  if (distance < 0 || (distance === 0 && !finish)) return ids;
   let low = 0,
     high = rows.length;
   while (low < high) {
@@ -20,7 +32,9 @@ export function crossedUnread(
   }
   for (let i = low; i < rows.length; i++) {
     const row = rows[i]!;
-    if (row.getBoundingClientRect().bottom > top) break;
+    // At the real end the rows still in view can never cross the top.
+    // Keep the lower bound above so a restored position skips earlier rows.
+    if (!finish && row.getBoundingClientRect().bottom > top) break;
     if (row.dataset.unreadId) ids.push(Number(row.dataset.unreadId));
   }
   return ids;

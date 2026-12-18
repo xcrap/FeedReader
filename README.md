@@ -14,7 +14,7 @@ New articles wait behind a small notice while you read. Select the notice to go 
 
 Open an article to read its publisher's text and inline photos. Some feeds provide only a summary. Read original opens the publisher's page. If loading fails, use Retry. Folio adds the article to reading history once it loads. Bookmarks, reading history and unread status persist in SQLite.
 
-Scrolling a story completely past the top marks it as read. Only stories you open appear in Recently read. With Unread only enabled, stories you scroll past stay in place until you change views or reset the filter.
+Scrolling a story completely past the top marks it as read. Reaching the end also marks the final visible stories as read. If everything fits on one screen, scroll down once to finish it. Only stories you open appear in Recently read. With Unread only enabled, stories you scroll past stay in place until you change views or reset the filter.
 
 Click the number beside a folder or an individual feed to mark its unread stories as read. This works from any view. Undo restores the previous unread items.
 
