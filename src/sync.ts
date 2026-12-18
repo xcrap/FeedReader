@@ -66,13 +66,19 @@ async function refresh(lib: Library, feed: Feed, load: typeof fetchFeed) {
     try {
       parsed = await load(url);
     } catch (error) {
-      if (lib.feed(feed.id)?.url !== feed.url) return;
+      const current = lib.feed(feed.id);
+      if (current?.url !== feed.url || current.paused) return;
       if (url === feed.url) reason = feedFailure(error);
       continue;
     }
     // An edit, removal or newer refresh can finish while the request runs.
     const current = lib.feed(feed.id);
-    if (current?.url !== feed.url || current.checked !== feed.checked) return;
+    if (
+      current?.url !== feed.url ||
+      current.checked !== feed.checked ||
+      current.paused
+    )
+      return;
     try {
       lib.saveFeed(feed.id, parsed);
       return;
@@ -83,7 +89,7 @@ async function refresh(lib: Library, feed: Feed, load: typeof fetchFeed) {
   }
   lib.db
     .query(
-      "UPDATE feeds SET checked=?,error=? WHERE id=? AND url=? AND checked=?",
+      "UPDATE feeds SET checked=?,error=? WHERE id=? AND url=? AND checked=? AND paused=0",
     )
     .run(Date.now(), reason, feed.id, feed.url, feed.checked);
 }
@@ -102,7 +108,7 @@ export function synchronizer(lib: Library, load = fetchFeed) {
           pending.clear();
           await pool(batch, 6, async (id) => {
             const f = lib.feed(id);
-            if (f) await refresh(lib, f, load);
+            if (f && !f.paused) await refresh(lib, f, load);
           });
         }
       } finally {

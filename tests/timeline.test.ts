@@ -9,6 +9,9 @@ import {
   folderVisit,
   lastView,
   mergeLibrary,
+  removedView,
+  nextUnreadFolder,
+  incomingArticles,
   preferences,
   savePreferences,
   selection,
@@ -173,6 +176,11 @@ test("folder preferences persist separately, apply to child feeds and recover fr
     storage.set("folio:view", JSON.stringify("folder:Art"));
     expect(lastView(feeds)).toBe("folder:Art");
     expect(lastView([])).toBe("today");
+    storage.set("folio:view", JSON.stringify("smart:5"));
+    expect(lastView(feeds, [5])).toBe("smart:5");
+    expect(lastView(feeds, [6])).toBe("today");
+    savePreferences("Art", { ...prefs, layout: "masonry" });
+    expect(preferences("Art").layout).toBe("masonry");
     storage.set("folio:folder:Art", "invalid");
     expect(preferences("Art").autoRead).toBe(true);
   } finally {
@@ -240,4 +248,50 @@ test("only a fully read, nonempty folder opens with the Archives button", () => 
   }
   lib.articles[1]!.seen = 0;
   expect(folderVisit("folder:Art", lib)).toBe("timeline");
+});
+
+test("incoming notices disappear immediately after marking the pending stories read", () => {
+  const matching = [article(1), { ...article(2), seen: 1 }, article(3)];
+  const pending = new Set([1, 2]);
+  expect(incomingArticles(matching, pending)).toEqual([matching[0]]);
+  matching[0]!.seen = 1;
+  expect(incomingArticles(matching, pending)).toHaveLength(0);
+});
+
+test("a removed view falls back, while a paused source remains available from settings", () => {
+  expect(removedView("folder:Travel", feeds)).toBeFalse();
+  expect(removedView("folder:Art", feeds.slice(1))).toBeFalse();
+  expect(removedView("feed:1", feeds.slice(1))).toBeTrue();
+  const paused = feeds.map((f) => ({
+    ...f,
+    paused: Number(f.folder === "Art"),
+  }));
+  expect(removedView("folder:Art", paused)).toBeTrue();
+  expect(removedView("feed:1", paused)).toBeFalse();
+  expect(removedView("saved", [])).toBeFalse();
+});
+
+test("the next unread folder wraps, skips paused sources and excludes the current folder", () => {
+  const counts = new Map([
+    [1, [1, 5]],
+    [2, [2]],
+    [3, [3, 4]],
+  ]);
+  const folders = ["Art", "Travel"];
+  expect(nextUnreadFolder("Travel", folders, feeds, counts)).toEqual({
+    name: "Art",
+    unread: 3,
+  });
+  expect(nextUnreadFolder("Art", folders, feeds, counts)).toEqual({
+    name: "Travel",
+    unread: 2,
+  });
+  expect(
+    nextUnreadFolder(
+      "Art",
+      folders,
+      feeds.map((f) => ({ ...f, paused: Number(f.id === 3) })),
+      counts,
+    ),
+  ).toBeUndefined();
 });

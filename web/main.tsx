@@ -8,6 +8,12 @@ import {
 } from "react";
 import {
   Archive,
+  ArrowRight,
+  BarChart3,
+  CloudDownload,
+  Focus,
+  LayoutPanelTop,
+  BookOpen,
   ArrowDownWideNarrow,
   ArrowUpWideNarrow,
   Bookmark,
@@ -62,6 +68,9 @@ import {
   folderStory,
   folderVisit,
   lastView,
+  removedView,
+  nextUnreadFolder,
+  incomingArticles,
   mergeLibrary,
   preferences,
   savePreferences,
@@ -74,7 +83,23 @@ import {
   type Snapshot,
 } from "./timeline";
 import Manage from "./Manage";
-import { Reader, Story } from "./Stories";
+import { Reader, Story, StoryList } from "./Stories";
+import {
+  useCollections,
+  CollectionNav,
+  CollectionDialogs,
+} from "./collections";
+import { Boards, Statistics, type BoardDraft } from "./LibraryTools";
+import {
+  clearDownloads,
+  downloaded,
+  toggleDownload,
+  sendChange,
+  localChanges,
+  syncChanges,
+  type Account,
+} from "./offline";
+import { fetchReading, saveProgress, type Progress } from "./sync";
 import Login from "./Login";
 
 const nav = [
@@ -111,13 +136,16 @@ function useWide() {
   }, []);
   return width;
 }
-type User = { email: string; name?: string };
+type User = Account;
 function App() {
   const [user, setUser] = useState<User>(),
     [error, setError] = useState(false);
   useEffect(() => {
-    api("me")
-      .then(setUser)
+    api<User>("me")
+      .then((account) => {
+        if (!account.email) void clearDownloads();
+        setUser(account);
+      })
       .catch(() => setError(true));
   }, []);
   if (error)
@@ -148,6 +176,13 @@ function Workspace({ user }: { user: User }) {
   const [view, setView] = useState("today"),
     [query, setQuery] = useState(""),
     [expanded, setExpanded] = useState<string[]>([]);
+  const collections = useCollections(data.feeds, data.articles, view, goto);
+  const [tools, setTools] = useState<"stats" | "boards" | BoardDraft>();
+  const [focus, setFocus] = useState(false);
+  const [offline, setOffline] = useState(!!user.offline);
+  const [downloads, setDownloads] = useState(new Set<number>());
+  const [progress, setProgress] = useState<Progress[]>([]);
+  const saving = useRef(new Set<number>());
   const [prefs, setPrefs] = useState(() => preferences(""));
   const [visit, setVisit] = useState<FolderVisit>("timeline");
   const { layout, reverse, autoRead } = prefs;
@@ -169,22 +204,21 @@ function Workspace({ user }: { user: User }) {
   const search = useRef<HTMLInputElement>(null);
   const version = useRef(0);
   const initialized = useRef(false);
+  const disconnected = useRef(false);
   const manualUnread = useRef(new Set<number>());
   const touchStart = useRef<number | null>(null);
   const [passed, setPassed] = useState<Set<number>>(() => new Set());
   const [writes] = useState(() =>
-    articleQueue(
-      (change) => api("articles", "PATCH", change),
-      () => {
-        setNotice({ message: "Could not save. Please try again." });
-        void load();
-      },
-    ),
+    articleQueue(sendChange, () => {
+      setNotice({ message: "Could not save. Please try again." });
+      void load();
+    }),
   );
   const loading = useRef(false);
   const [preload] = useState(imageQueue);
   useEffect(() => {
-    if (data.feeds.length) preload(data);
+    if (data.feeds.length && !offline)
+      preload({ ...data, feeds: data.feeds.filter((f) => !f.paused) });
   }, [data.feeds, preload]);
   async function load(target?: string, polling = false) {
     if (polling && loading.current) return;
@@ -193,14 +227,34 @@ function Workspace({ user }: { user: User }) {
     if (current !== version.current) return;
     try {
       loading.current = true;
-      const response = await api<Library>("library");
+      await syncChanges().catch(() => {});
+      if (current !== version.current) return;
+      const [response, positions, stored, filters] = await Promise.all([
+        api<Library & { offline?: boolean }>("library"),
+        fetchReading().catch(() => null),
+        downloaded(user).catch(() => new Set<number>()),
+        collections.reload(),
+      ]);
       if (current === version.current) {
-        const reveal = !initialized.current || !!target;
+        localChanges(response.articles);
+        setOffline(!!response.offline);
+        setDownloads(stored);
+        if (positions) setProgress(positions);
+        const reveal =
+          !initialized.current ||
+          !!target ||
+          disconnected.current !== !!response.offline;
+        disconnected.current = !!response.offline;
         if (reveal) {
           const linked = target
             ? undefined
             : folderStory(location.hash, response);
-          const start = target || linked?.view || lastView(response.feeds);
+          const smartIds = filters?.rules
+            .filter((r) => r.enabled && r.kind === "smart")
+            .map((r) => r.id);
+          const start = response.offline
+            ? "offline"
+            : target || linked?.view || lastView(response.feeds, smartIds);
           setVisit(folderVisit(start, response, linked?.id));
           setView(start);
           setQuery("");
@@ -234,6 +288,10 @@ function Workspace({ user }: { user: User }) {
   useEffect(() => {
     writes.resume();
     void load();
+    function reconnect() {
+      void load();
+    }
+    window.addEventListener("online", reconnect);
     window.addEventListener("pagehide", writes.leaving);
     function resume() {
       if (!document.hidden) void load(undefined, true);
@@ -242,6 +300,7 @@ function Workspace({ user }: { user: User }) {
     document.addEventListener("visibilitychange", resume);
     return () => {
       clearInterval(timer);
+      window.removeEventListener("online", reconnect);
       window.removeEventListener("pagehide", writes.leaving);
       document.removeEventListener("visibilitychange", resume);
     };
@@ -261,8 +320,25 @@ function Workspace({ user }: { user: User }) {
     setPassed(new Set());
   }, [view, query, unread, reverse]);
   const { feeds, articles } = data;
+  // A refresh from another device can remove the current subscription or folder.
+  useLayoutEffect(() => {
+    if (
+      !first &&
+      (removedView(view, feeds) ||
+        (view.startsWith("smart:") &&
+          !collections.title &&
+          !collections.problem))
+    ) {
+      setView("all");
+      setVisit("timeline");
+      setQuery("");
+      setPrefs(preferences(""));
+      setEditingPrefs(false);
+    }
+  }, [first, view, feeds, collections.title, collections.problem]);
+  const activeFeeds = feeds.filter((f) => !f.paused);
   const feedsByID = new Map(feeds.map((f) => [f.id, f]));
-  const folders = [...new Set(feeds.map((f) => f.folder))].sort((a, b) =>
+  const folders = [...new Set(activeFeeds.map((f) => f.folder))].sort((a, b) =>
     a.localeCompare(b),
   );
   const folder = view.startsWith("folder:") ? view.slice(7) : "";
@@ -271,6 +347,8 @@ function Workspace({ user }: { user: User }) {
     : undefined;
   const searchTerm = query.trim().toLowerCase();
   const scope =
+    collections.title ||
+    (view === "offline" ? "Offline" : "") ||
     folder ||
     currentFeed?.title ||
     nav.find(([id]) => id === view)?.[1] ||
@@ -279,15 +357,36 @@ function Workspace({ user }: { user: User }) {
   const prefFolder = folder || currentFeed?.folder || "";
   const date = new Date(now),
     midnight = new Date(now).setHours(0, 0, 0, 0);
-  const byFeed = groupUnread(articles);
-  const today = articles.filter((a) => a.published >= midnight);
+  const activeArticles = articles.filter(
+    (a) => !feedsByID.get(a.feedId)?.paused && !collections.muted.has(a.id),
+  );
+  const byFeed = groupUnread(activeArticles);
+  const nextFolder = nextUnreadFolder(prefFolder, folders, activeFeeds, byFeed);
+  const resume = progress.find(
+    (p) => p.paragraph && articles.some((a) => a.id === p.id),
+  );
+  const today = activeArticles.filter((a) => a.published >= midnight);
   const totals: Record<string, number> = {
     today: today.filter((a) => !a.seen).length,
-    all: articles.filter((a) => !a.seen).length,
+    all: activeArticles.filter((a) => !a.seen).length,
     saved: articles.filter((a) => a.saved).length,
   };
-  const matching = selection(articles, feedsByID, view, midnight, searchTerm);
-  const subset = matching.filter((a) => !data.pending.has(a.id));
+  const inputArticles =
+    view === "saved" || view === "history" || currentFeed?.paused
+      ? articles
+      : activeArticles;
+  const matching =
+    view === "offline"
+      ? selection(
+          articles.filter((a) => downloads.has(a.id)),
+          feedsByID,
+          "all",
+          midnight,
+          searchTerm,
+        )
+      : (collections.select(inputArticles, searchTerm, passed) ??
+        selection(inputArticles, feedsByID, view, midnight, searchTerm));
+  const subset = matching.filter((a) => !data.pending.has(a.id) || !!a.seen);
   const hasUnread = subset.some((a) => !a.seen);
   const hasRead = subset.some((a) => a.seen);
   const inArchives = visit === "archives" && !searchTerm;
@@ -295,9 +394,7 @@ function Workspace({ user }: { user: User }) {
     if (hasUnread && (visit === "caughtUp" || (inArchives && !hasRead)))
       setVisit("timeline");
   }, [visit, hasUnread, inArchives, hasRead]);
-  const arrivals = matching.filter(
-    (a) => data.pending.has(a.id) && (!unread || !a.seen),
-  );
+  const arrivals = incomingArticles(matching, data.pending);
   // Keep scrolled rows in place until the next visit so Unread only doesn't
   // shift the next article or replace a highlight while scrolling.
   const sorted = visibleArticles(
@@ -367,6 +464,7 @@ function Workspace({ user }: { user: User }) {
     layout,
     width,
     collapsed,
+    focus,
     data.feeds,
     slide,
     reading,
@@ -376,6 +474,37 @@ function Workspace({ user }: { user: User }) {
   ]);
   const current = articles.find((a) => a.id === reading?.id);
   const readerIndex = reading ? reading.order.indexOf(reading.id) : -1;
+  function showBoard(article: Article, src?: string, quote?: string) {
+    setTools({ article, src, quote });
+  }
+  async function saveOffline(article: Article, full = false) {
+    if (saving.current.has(article.id)) return;
+    saving.current.add(article.id);
+    notify(
+      downloads.has(article.id)
+        ? "Removing offline copy…"
+        : "Downloading article…",
+    );
+    try {
+      const message = await toggleDownload(
+        { ...user, offline },
+        article,
+        feedsByID.get(article.feedId)!,
+        full,
+      );
+      setDownloads(await downloaded(user));
+      notify(message);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Download failed.");
+    } finally {
+      saving.current.delete(article.id);
+    }
+  }
+  function reportProgress(id: number, paragraph: number, full = false) {
+    const row = { id, paragraph, full: Number(full), updated: Date.now() };
+    setProgress((prev) => [row, ...prev.filter((p) => p.id !== id)]);
+    if (!offline) void saveProgress(id, paragraph, full);
+  }
   const notify = (message: string, undo?: () => void) =>
     setNotice({ message, undo });
   function reveal() {
@@ -396,10 +525,11 @@ function Workspace({ user }: { user: User }) {
     remember();
     if (view === target && !query) jump();
     setPassed(new Set());
-    setVisit(folderVisit(target, data));
+    setVisit(folderVisit(target, { ...data, articles: activeArticles }));
     setView(target);
     setQuery("");
     setDrawer(false);
+    setFocus(false);
     setPrefs(preferences(folderOf(target, feeds), target.startsWith("feed:")));
     setData((prev) => ({ ...prev, pending: new Set() }));
   }
@@ -408,6 +538,7 @@ function Workspace({ user }: { user: User }) {
     setVisit("archives");
   }
   const focusSearch = () => {
+    setFocus(false);
     if (isMobile) setDrawer(true);
     else setCollapsed(false);
     requestAnimationFrame(() => {
@@ -471,6 +602,8 @@ function Workspace({ user }: { user: User }) {
     lastTop.current = top;
     if (
       !autoRead ||
+      tools ||
+      collections.editing ||
       inArchives ||
       distance < 0 ||
       (distance === 0 && !downwardGesture) ||
@@ -489,9 +622,11 @@ function Workspace({ user }: { user: User }) {
       root.getBoundingClientRect().top,
       distance,
       finish,
+      layout === "masonry",
     ).filter((id) => !manualUnread.current.has(id));
     if (!ids.length) return;
-    if (unread) setPassed((prev) => new Set([...prev, ...ids]));
+    if (unread || collections.unreadOnly)
+      setPassed((prev) => new Set([...prev, ...ids]));
     void act(ids, "read");
   }
   function markAll(ids: number[]) {
@@ -499,7 +634,7 @@ function Workspace({ user }: { user: User }) {
     setDrawer(false);
     const selected = new Set(ids);
     if (subset.every((a) => a.seen || selected.has(a.id))) {
-      if (unread) setPassed(new Set());
+      if (unread || collections.unreadOnly) setPassed(new Set());
       if (folder && !searchTerm && hasUnread) setVisit("caughtUp");
     }
     void act(ids, "read");
@@ -526,8 +661,12 @@ function Workspace({ user }: { user: User }) {
     function key(e: KeyboardEvent) {
       if (
         panel ||
+        tools ||
+        collections.editing ||
         editingPrefs ||
-        document.querySelector("dialog[data-closing]")
+        document.querySelector(
+          "dialog[data-closing],dialog.story-actions[open],dialog.photo-gallery[open]",
+        )
       )
         return;
       if ((e.metaKey || e.ctrlKey) && e.key === "k" && !current) {
@@ -543,7 +682,12 @@ function Workspace({ user }: { user: User }) {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!current && !drawer) {
+        if (e.key === "f") setFocus((f) => !f);
+        if (e.key === "n" && nextFolder) goto("folder:" + nextFolder.name);
+      }
       if (e.key === "Escape" && !current && !drawer) {
+        setFocus(false);
         setDrawer(false);
         setQuery("");
       }
@@ -618,17 +762,48 @@ function Workspace({ user }: { user: User }) {
             {!!totals[key] && <small>{totals[key]}</small>}
           </button>
         ))}
+        {!offline && (
+          <CollectionNav collections={collections} counter={counter} />
+        )}
+        {!offline && (
+          <button className="nav-row" onClick={() => setTools("boards")}>
+            <LayoutPanelTop />
+            Moodboards
+          </button>
+        )}
+        <button
+          className="nav-row"
+          aria-current={view === "offline" ? "page" : undefined}
+          onClick={() => goto("offline")}
+        >
+          <CloudDownload />
+          Offline {!!downloads.size && <small>{downloads.size}</small>}
+        </button>
+        {resume && (
+          <button
+            className="nav-row"
+            title={articles.find((a) => a.id === resume.id)?.title}
+            onClick={() => {
+              setDrawer(false);
+              open(resume.id, [resume.id]);
+            }}
+          >
+            <BookOpen />
+            Continue reading
+          </button>
+        )}
         <div className="folder-head">
           <h2>Folders</h2>
           <IconButton
             label="Add a subscription"
+            disabled={offline}
             onClick={() => setPanel("add")}
           >
             <Plus />
           </IconButton>
         </div>
         {folders.map((name) => {
-          const children = feeds.filter((f) => f.folder === name),
+          const children = activeFeeds.filter((f) => f.folder === name),
             expandedNow = expanded.includes(name);
           const folderIds = children.flatMap((f) => byFeed.get(f.id) ?? []);
           return (
@@ -684,13 +859,36 @@ function Workspace({ user }: { user: User }) {
           );
         })}
       </nav>
-      <button className="add button" onClick={() => setPanel("add")}>
-        <Plus />
-        Add feed
-      </button>
+      <div className="rail-actions">
+        <button
+          className="add button"
+          disabled={offline}
+          onClick={() => setPanel("add")}
+        >
+          <Plus />
+          Add feed
+        </button>
+        <IconButton
+          label="Reading statistics"
+          disabled={offline}
+          onClick={() => setTools("stats")}
+        >
+          <BarChart3 />
+        </IconButton>
+        <IconButton
+          label="Focus mode (F)"
+          onClick={() => {
+            setDrawer(false);
+            setFocus(true);
+          }}
+        >
+          <Focus />
+        </IconButton>
+      </div>
       <button
         className="profile"
         aria-label="Settings"
+        disabled={offline}
         onClick={() => setPanel("settings")}
       >
         <span className="avatar">
@@ -721,6 +919,14 @@ function Workspace({ user }: { user: User }) {
         article={a}
         feed={feedsByID.get(a.feedId)!}
         featured={featured}
+        covers={sorted}
+        onBoard={offline ? undefined : showBoard}
+        onOffline={saveOffline}
+        offline={downloads.has(a.id)}
+        duplicates={
+          view === "duplicates" ? 0 : collections.duplicatesFor(a.id).length
+        }
+        onDuplicates={() => collections.inspectDuplicates(a.id)}
         priority={featured || layout !== "compact" ? priority : undefined}
         open={() => open(a.id)}
         act={(action) => void act([a.id], action)}
@@ -733,8 +939,23 @@ function Workspace({ user }: { user: User }) {
     day: "numeric",
   });
   return (
-    <div className={"workspace" + (collapsed ? " collapsed" : "")}>
-      {!isMobile && !collapsed && sidebar}
+    <div
+      className={
+        "workspace" +
+        (collapsed ? " collapsed" : "") +
+        (focus ? " focus-mode" : "")
+      }
+    >
+      {!isMobile && !collapsed && !focus && sidebar}
+      {focus && (
+        <IconButton
+          className="exit-focus"
+          label="Exit focus mode (F)"
+          onClick={() => setFocus(false)}
+        >
+          <Focus />
+        </IconButton>
+      )}
       <DialogPresence>
         {isMobile && drawer && (
           <Modal
@@ -784,6 +1005,12 @@ function Workspace({ user }: { user: User }) {
           </div>
         )}
         <div className="content">
+          {offline && (
+            <p className="offline-hint">
+              Reading offline · Bookmarks and read status sync when you
+              reconnect
+            </p>
+          )}
           <header>
             {(isMobile || collapsed) && (
               <IconButton
@@ -820,11 +1047,26 @@ function Workspace({ user }: { user: User }) {
                 currentFeed && (
                   <IconButton
                     label="Edit feed"
+                    disabled={offline}
                     onClick={() => setPanel(currentFeed)}
                   >
                     <Settings2 />
                   </IconButton>
                 )
+              )}
+              {nextFolder && folder && !searchTerm && (
+                <IconButton
+                  label={
+                    "Next unread folder: " +
+                    nextFolder.name +
+                    " (" +
+                    nextFolder.unread +
+                    ")"
+                  }
+                  onClick={() => goto("folder:" + nextFolder.name)}
+                >
+                  <ArrowRight />
+                </IconButton>
               )}
               {folder && !searchTerm && (
                 <IconButton
@@ -841,7 +1083,7 @@ function Workspace({ user }: { user: User }) {
               )}
               <IconButton
                 label={data.busy ? "Refreshing feeds" : "Refresh feeds"}
-                disabled={data.busy}
+                disabled={data.busy || offline}
                 onClick={refresh}
               >
                 <RefreshCw className={data.busy ? "spinning" : ""} />
@@ -935,7 +1177,10 @@ function Workspace({ user }: { user: User }) {
                         Archives
                       </button>
                     ) : inArchives && hasUnread ? (
-                      <button className="unread" onClick={() => goto(view)}>
+                      <button
+                        className="unread"
+                        onClick={() => setVisit("timeline")}
+                      >
                         <Inbox size={16} aria-hidden="true" />
                         Unread
                       </button>
@@ -970,28 +1215,48 @@ function Workspace({ user }: { user: User }) {
                     />
                   </div>
                 </div>
-                <div className={"stories " + layout}>
+                <StoryList layout={layout}>
                   {stories.slice(0, limit).map((a, index) => story(a, index))}
-                </div>
+                </StoryList>
+                {nextFolder &&
+                  folder &&
+                  !searchTerm &&
+                  !hasMore &&
+                  !!stories.length &&
+                  !inArchives && (
+                    <div className="next-folder">
+                      <button
+                        className="button"
+                        onClick={() => goto("folder:" + nextFolder.name)}
+                      >
+                        Next · {nextFolder.name} ({nextFolder.unread}){" "}
+                        <ArrowRight />
+                      </button>
+                    </div>
+                  )}
                 {!stories.length && (
                   <div className="empty">
                     <Rss />
                     <h3>
-                      {!feeds.length
-                        ? "Start your library"
-                        : searchTerm
-                          ? "No results"
-                          : unread
-                            ? "All caught up"
-                            : view === "saved"
-                              ? "No bookmarks yet"
-                              : view === "history"
-                                ? "No reading history"
-                                : currentFeed?.error
-                                  ? "Feed unavailable"
-                                  : "No stories here yet"}
+                      {view === "offline"
+                        ? "No downloads yet"
+                        : !feeds.length
+                          ? "Start your library"
+                          : searchTerm
+                            ? "No results"
+                            : unread
+                              ? "All caught up"
+                              : view === "saved"
+                                ? "No bookmarks yet"
+                                : view === "history"
+                                  ? "No reading history"
+                                  : currentFeed?.error
+                                    ? "Feed unavailable"
+                                    : "No stories here yet"}
                     </h3>
-                    {!feeds.length ? (
+                    {view === "offline" ? (
+                      <p>Open a story and choose Save offline.</p>
+                    ) : !feeds.length ? (
                       <button
                         className="button primary"
                         onClick={() => setPanel("add")}
@@ -1056,10 +1321,19 @@ function Workspace({ user }: { user: User }) {
         {current && reading && (
           <Reader
             article={current}
+            initialParagraph={
+              progress.find((p) => p.id === current.id)?.paragraph
+            }
+            initialFull={!!progress.find((p) => p.id === current.id)?.full}
+            onProgress={reportProgress}
+            offline={downloads.has(current.id)}
+            onOffline={saveOffline}
+            onBoard={offline ? undefined : showBoard}
             feed={feedsByID.get(current.feedId)!}
             act={(action) => void act([current.id], action)}
             onLoaded={(id) => {
-              if (unread) setPassed((prev) => new Set([...prev, id]));
+              if (unread || collections.unreadOnly)
+                setPassed((prev) => new Set([...prev, id]));
               act([id], "open");
             }}
             close={() => {
@@ -1072,6 +1346,28 @@ function Workspace({ user }: { user: User }) {
             }
           />
         )}
+      </DialogPresence>
+      <CollectionDialogs collections={collections} />
+      <DialogPresence>
+        {tools === "stats" ? (
+          <Statistics
+            articles={articles}
+            feeds={feeds}
+            close={() => setTools(undefined)}
+            goto={goto}
+          />
+        ) : tools ? (
+          <Boards
+            articles={articles}
+            draft={tools === "boards" ? undefined : tools}
+            close={() => setTools(undefined)}
+            notify={notify}
+            open={(id) => {
+              setDrawer(false);
+              open(id, [id]);
+            }}
+          />
+        ) : null}
       </DialogPresence>
       {notice && (
         <div role="status" className="toast">

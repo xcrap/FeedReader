@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { syncSetting } from "./sync";
 import type { Article, Feed, Library } from "./common";
 
 export type Preferences = {
-  layout: "list" | "grid" | "compact";
+  layout: "list" | "grid" | "compact" | "masonry";
   reverse: boolean;
   unread: boolean;
   autoRead: boolean;
@@ -20,6 +21,7 @@ function read<T>(key: string, fallback: T): T {
 function store(key: string, value: unknown) {
   try {
     localStorage.setItem("folio:" + key, JSON.stringify(value));
+    syncSetting(key, value);
   } catch {
     // Browsers can disable site storage. Reading should still work.
   }
@@ -38,7 +40,10 @@ export function preferences(
   const prefs = folder ? read<StoredPreferences>("folder:" + folder, {}) : {};
   const view = prefs.layout || layout;
   return {
-    layout: view === "grid" || view === "compact" ? view : "list",
+    layout:
+      view === "grid" || view === "compact" || view === "masonry"
+        ? view
+        : "list",
     reverse: prefs.reverse === true,
     unread:
       prefs.unreadOnly ?? (individualFeed ? prefs.unread === true : !!folder),
@@ -70,18 +75,27 @@ export function folderOf(view: string, feeds: Feed[]) {
     return feeds.find((f) => "feed:" + f.id === view)?.folder || "";
   return "";
 }
-export function lastView(feeds: Feed[]) {
+export function lastView(feeds: Feed[], smartIds: number[] = []) {
   const view = read("view", "today");
   if (
-    ["today", "all", "saved", "history"].includes(view) ||
+    [
+      "today",
+      "all",
+      "saved",
+      "history",
+      "digest",
+      "duplicates",
+      "muted",
+    ].includes(view) ||
+    smartIds.some((id) => "smart:" + id === view) ||
     feeds.some((f) => "feed:" + f.id === view || "folder:" + f.folder === view)
   )
     return view;
   return "today";
 }
 
-// Fragment links can resume a folder in another tab without sending reading
-// positions to the server. Resolve the ID only inside the signed-in library.
+// Fragment links can resume a folder in another tab. Resolve their IDs
+// only inside the signed-in library.
 export function folderStory(hash: string, library: Library) {
   const match = /^#story\/(\d+)$/.exec(hash);
   if (!match) return;
@@ -202,6 +216,10 @@ export function restoreLimit(index: number) {
 export function visibleStory(root: HTMLElement) {
   const rows = root.getElementsByTagName("article");
   const edge = root.getBoundingClientRect().top;
+  if (root.querySelector(".stories.masonry"))
+    return Array.from(rows).find(
+      (row) => row.getBoundingClientRect().bottom > edge,
+    );
   let low = 0,
     high = rows.length;
   while (low < high) {
@@ -261,7 +279,8 @@ export function useTimeline(
       restore.current
     )
       return;
-    store(key, position(page.current, slide));
+    if (view !== "offline" && view !== "advanced")
+      store(key, position(page.current, slide));
   }
   function jump(id?: number, fromReader = false) {
     restore.current = { top: 0, id, offset: 16 };
@@ -270,7 +289,7 @@ export function useTimeline(
 
   useLayoutEffect(() => {
     if (!view) return;
-    store("view", view);
+    if (view !== "offline" && view !== "advanced") store("view", view);
     const linked = /^#story\/(\d+)$/.exec(location.hash);
     const id = Number(linked?.[1]);
     const target: Position = query
@@ -363,4 +382,34 @@ export function useTimeline(
     return () => observer.disconnect();
   }, [limit, hasMore, key, query]);
   return { page, end, lastTop, limit, hasMore, jump, remember };
+}
+
+export function removedView(view: string, feeds: Feed[]) {
+  if (view.startsWith("folder:"))
+    return !feeds.some((f) => !f.paused && f.folder === view.slice(7));
+  if (view.startsWith("feed:"))
+    return !feeds.some((f) => f.id === Number(view.slice(5)));
+  return false;
+}
+
+export function nextUnreadFolder(
+  current: string,
+  folders: string[],
+  feeds: Feed[],
+  counts: Map<number, number[]>,
+) {
+  const next = folders.indexOf(current) + 1;
+  for (const name of folders.slice(next).concat(folders.slice(0, next))) {
+    if (name === current) continue;
+    const unread = feeds.reduce(
+      (n, f) =>
+        n +
+        (!f.paused && f.folder === name ? counts.get(f.id)?.length || 0 : 0),
+      0,
+    );
+    if (unread) return { name, unread };
+  }
+}
+export function incomingArticles(matching: Article[], pending: Set<number>) {
+  return matching.filter((a) => pending.has(a.id) && !a.seen);
 }

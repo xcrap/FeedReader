@@ -1,0 +1,109 @@
+// The HTTP shell contains no account data. Only explicitly downloaded stories
+// are eligible for private offline fallback, and only on a network failure.
+declare const SHELL_ASSETS: string[];
+const shell = "folio-shell-" + SHELL_ASSETS.find((url) => url.endsWith(".js"));
+const downloads = "folio-downloads";
+type Lifetime = { waitUntil(task: Promise<unknown>): void };
+declare const self: {
+  clients: { claim(): Promise<void> };
+  skipWaiting(): Promise<void>;
+  addEventListener(
+    name: "install" | "activate",
+    cb: (e: Lifetime) => void,
+  ): void;
+  addEventListener(
+    name: "fetch",
+    cb: (
+      e: Lifetime & {
+        request: Request;
+        respondWith(r: Promise<Response>): void;
+      },
+    ) => void,
+  ): void;
+};
+self.addEventListener("install", (event) =>
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(shell);
+      await cache.addAll(SHELL_ASSETS);
+      await self.skipWaiting();
+    })(),
+  ),
+);
+self.addEventListener("activate", (event) =>
+  event.waitUntil(
+    (async () => {
+      for (const name of await caches.keys())
+        if (name.startsWith("folio-shell-") && name !== shell)
+          await caches.delete(name);
+      await self.clients.claim();
+    })(),
+  ),
+);
+async function fallback(request: Request, url: URL) {
+  if (url.pathname === "/" || SHELL_ASSETS.includes(url.pathname)) {
+    const shellCache = await caches.open(shell);
+    return (
+      (await shellCache.match(
+        url.pathname === "/" ? "/index.html" : url.pathname,
+      )) ?? Response.error()
+    );
+  }
+  const cache = await caches.open(downloads);
+  const account = await (await cache.match("/.folio/account"))?.json();
+  if (!account?.expires || account.expires <= Date.now()) {
+    await caches.delete(downloads);
+    return Response.error();
+  }
+  if (url.pathname === "/api/me")
+    return Response.json({ ...account, offline: true });
+  if (url.pathname === "/api/library") {
+    const entries = (await cache.keys()).filter((k) =>
+      new URL(k.url).pathname.startsWith("/.folio/article/"),
+    );
+    const records = await Promise.all(
+      entries.map(async (key) => (await cache.match(key))!.json()),
+    );
+    const feeds = new Map(records.map((r) => [r.feed.id, r.feed]));
+    return Response.json({
+      offline: true,
+      busy: false,
+      feeds: [...feeds.values()],
+      articles: records
+        .map((r) => r.article)
+        .sort((a, b) => b.published - a.published),
+    });
+  }
+  const item = await cache.match(request);
+  return item ?? new Response(null, { status: 404 });
+}
+self.addEventListener("fetch", (event) => {
+  const req = event.request,
+    url = new URL(req.url);
+  if (req.method !== "GET" || url.origin !== location.origin) return;
+  if (
+    url.pathname !== "/" &&
+    !SHELL_ASSETS.includes(url.pathname) &&
+    !/^\/api\/(me$|library$|articles\/\d+|images\/\d+)/.test(url.pathname)
+  )
+    return;
+  event.respondWith(
+    (async () => {
+      if (
+        SHELL_ASSETS.includes(url.pathname) &&
+        url.pathname !== "/index.html"
+      ) {
+        const cached = await (await caches.open(shell)).match(url.pathname);
+        if (cached) return cached;
+      }
+      try {
+        const response = await fetch(req);
+        if (response.status === 401) await caches.delete(downloads);
+        return response;
+      } catch {
+        return fallback(req, url);
+      }
+    })(),
+  );
+});
+export {};

@@ -6,6 +6,7 @@ import type { Library, Article, Feed } from "./db";
 import { pool } from "./sync";
 
 async function preview(lib: Library, a: Article) {
+  if (!a.link) return;
   try {
     const { body, url, type } = await download(a.link, 2_500_000);
     if (type !== "text/html") return;
@@ -74,11 +75,13 @@ export function mediaStore(lib: Library, loadImage = download) {
         result: ReturnType<typeof inlinePhotos>;
       }
     | undefined;
-  function article(id: number) {
+  function article(id: number, full = false) {
     if (!Number.isSafeInteger(id) || id < 1) return;
     const row = lib.db
       .query<{ body: string; image: string }, [number]>(
-        "SELECT body,image FROM articles WHERE id=?",
+        full
+          ? "SELECT s.body,a.image FROM articles a JOIN full_stories s ON s.id=a.id AND a.link=s.link WHERE a.id=?"
+          : "SELECT body,image FROM articles WHERE id=?",
       )
       .get(id);
     if (!row) return;
@@ -270,7 +273,7 @@ export function mediaStore(lib: Library, loadImage = download) {
       SELECT image, published, row_number() OVER (
         PARTITION BY feedId ORDER BY seen, published DESC, id DESC
       ) AS position
-      FROM articles WHERE image<>''
+      FROM articles WHERE image<>'' AND feedId IN (SELECT id FROM feeds WHERE paused=0)
     ), priority AS (
       SELECT image FROM ranked GROUP BY image
       ORDER BY min(position), max(published) DESC LIMIT 2400
@@ -321,10 +324,19 @@ export function mediaStore(lib: Library, loadImage = download) {
       .query("DELETE FROM media WHERE created<?")
       .run(Date.now() - 14 * 86400000);
     trim();
+    const paused = new Set(
+      lib
+        .feeds()
+        .filter((f) => f.paused)
+        .map((f) => f.id),
+    );
     const recent = lib
       .articles()
+      .filter((a) => !paused.has(a.feedId))
       .slice(0, 60)
-      .filter((a) => !a.image && a.published > Date.now() - 2 * 86400000);
+      .filter(
+        (a) => a.link && !a.image && a.published > Date.now() - 2 * 86400000,
+      );
     const covers = warm();
     await pool(recent, 3, (a) => preview(lib, a));
     await covers;

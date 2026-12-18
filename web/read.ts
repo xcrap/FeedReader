@@ -9,8 +9,7 @@ export function atFeedEnd(
   );
 }
 
-// Article bottoms are ordered in every layout. Equal bottoms form one grid row.
-// Only measure the rows crossed by this scroll, even after a large jump.
+// Equal bottoms form a grid row. Masonry cards can end out of order.
 export function crossedUnread(
   rows: ArrayLike<{
     getBoundingClientRect(): { bottom: number };
@@ -19,9 +18,20 @@ export function crossedUnread(
   top: number,
   distance: number,
   finish = false,
+  masonry = false,
 ) {
   const ids: number[] = [];
   if (distance < 0 || (distance === 0 && !finish)) return ids;
+  if (masonry) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      if (!row.dataset.unreadId) continue;
+      const bottom = row.getBoundingClientRect().bottom;
+      if (bottom > top - distance && (bottom <= top || finish))
+        ids.push(Number(row.dataset.unreadId));
+    }
+    return ids;
+  }
   let low = 0,
     high = rows.length;
   while (low < high) {

@@ -1,0 +1,359 @@
+import { Hono } from "hono";
+import { load } from "cheerio";
+import type { Library } from "./db";
+
+export type SearchFilter = {
+  text: string;
+  scope: "any" | "title" | "body";
+  state: "all" | "unread" | "read" | "saved";
+  feed: number;
+  folder: string;
+  since: number;
+  until: number;
+};
+export type Rule = {
+  id: number;
+  name: string;
+  kind: "smart" | "mute";
+  enabled: boolean;
+  filter: SearchFilter;
+  ids: number[];
+};
+export type Collections = { rules: Rule[]; duplicates: number[][] };
+
+function filterInput(value: unknown): SearchFilter | null {
+  if (!value || typeof value !== "object") return null;
+  const f = value as SearchFilter;
+  if (
+    typeof f.text !== "string" ||
+    f.text.length > 200 ||
+    typeof f.folder !== "string" ||
+    f.folder.length > 80 ||
+    !["any", "title", "body"].includes(f.scope) ||
+    !["all", "unread", "read", "saved"].includes(f.state) ||
+    ![f.since, f.until, f.feed].every(
+      (n) => Number.isSafeInteger(n) && n >= 0,
+    ) ||
+    (f.until && f.until <= f.since)
+  )
+    return null;
+  const text = f.text.trim();
+  if (
+    text &&
+    (text.includes("\0") ||
+      !/[\p{L}\p{N}]/u.test(text) ||
+      text.split(",").length > 12)
+  )
+    return null;
+  return {
+    text,
+    scope: f.scope,
+    state: f.state,
+    feed: f.feed,
+    folder: f.folder.trim(),
+    since: f.since,
+    until: f.until,
+  };
+}
+
+// Commas separate alternatives. Quote every phrase so punctuation never
+// becomes a full text operator or an FTS column selector.
+function expression(filter: SearchFilter) {
+  const pattern = filter.text
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => '"' + s.replaceAll('"', '""') + '"')
+    .join(" OR ");
+  if (filter.scope === "any") return pattern;
+  return filter.scope + " : (" + pattern + ")";
+}
+
+type StoryKey = {
+  id: number;
+  published: number;
+  title: string;
+  canonical: string;
+  feedId: number;
+};
+// Only compare different publications. The same URL or a distinctive,
+// identical headline can identify syndication without discarding any copy.
+export function duplicateGroups(stories: StoryKey[]) {
+  const keys = new Map<string, StoryKey>();
+  const parents = new Map<number, number>();
+  function root(id: number) {
+    let result = id;
+    while (parents.has(result)) result = parents.get(result)!;
+    if (result !== id) parents.set(id, result);
+    return result;
+  }
+  for (const story of stories) {
+    const title = story.title
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+    const candidates = [];
+    if (story.canonical) candidates.push("url:" + story.canonical);
+    if (title.length >= 36 && title.split(" ").length >= 5)
+      candidates.push("headline:" + title);
+    for (const key of candidates) {
+      const prior = keys.get(key);
+      if (
+        !prior ||
+        (key.startsWith("headline:") &&
+          Math.abs(story.published - prior.published) > 48 * 3600000)
+      ) {
+        keys.set(key, story);
+        continue;
+      }
+      if (prior.feedId === story.feedId) continue;
+      const a = root(prior.id),
+        b = root(story.id);
+      if (a !== b) parents.set(b, a);
+    }
+  }
+  const groups = new Map<number, number[]>();
+  for (const story of stories) {
+    const id = root(story.id);
+    if (id === story.id) continue;
+    if (!groups.has(id)) groups.set(id, [id]);
+    groups.get(id)!.push(story.id);
+  }
+  return [...groups.values()];
+}
+
+export function collectionRoutes(lib: Library) {
+  const { db } = lib;
+  const app = new Hono();
+  const full = !!db
+    .query("SELECT 1 FROM sqlite_master WHERE name='full_stories'")
+    .get();
+  // The importer may write through another connection. SQLite triggers only
+  // enqueue changed content. Plain text indexing runs here on demand.
+  db.transaction(() => {
+    const indexed = db
+      .query("SELECT 1 FROM sqlite_master WHERE name='folio_search'")
+      .get();
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS folio_rules(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1, filter TEXT NOT NULL
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS folio_search USING fts5(
+        title, snippet, body, tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TABLE IF NOT EXISTS folio_search_dirty(id INTEGER PRIMARY KEY);
+      CREATE TRIGGER IF NOT EXISTS folio_search_insert AFTER INSERT ON articles BEGIN
+        INSERT INTO folio_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
+      END;
+      CREATE TRIGGER IF NOT EXISTS folio_search_update AFTER UPDATE OF title,snippet,body,link ON articles
+      WHEN old.title IS NOT new.title OR old.snippet IS NOT new.snippet OR old.body IS NOT new.body OR old.link IS NOT new.link BEGIN
+        INSERT INTO folio_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
+      END;
+      CREATE TRIGGER IF NOT EXISTS folio_search_delete AFTER DELETE ON articles BEGIN
+        DELETE FROM folio_search WHERE rowid=old.id;
+        DELETE FROM folio_search_dirty WHERE id=old.id;
+      END;
+    `);
+    if (!indexed)
+      db.exec(
+        "INSERT OR IGNORE INTO folio_search_dirty SELECT id FROM articles",
+      );
+    if (full) {
+      if (
+        !db
+          .query("SELECT 1 FROM sqlite_master WHERE name='folio_full_insert'")
+          .get()
+      )
+        db.exec(
+          "INSERT OR IGNORE INTO folio_search_dirty SELECT id FROM full_stories",
+        );
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS folio_full_insert AFTER INSERT ON full_stories BEGIN
+          INSERT INTO folio_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
+        END;
+        CREATE TRIGGER IF NOT EXISTS folio_full_update AFTER UPDATE ON full_stories BEGIN
+          INSERT INTO folio_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
+        END;
+        CREATE TRIGGER IF NOT EXISTS folio_full_delete AFTER DELETE ON full_stories BEGIN
+          INSERT INTO folio_search_dirty SELECT id FROM articles WHERE id=old.id ON CONFLICT(id) DO NOTHING;
+        END;
+      `);
+    }
+  })();
+  const batch = db.prepare<
+    { id: number; title: string; snippet: string; body: string },
+    []
+  >(
+    full
+      ? "SELECT a.id,a.title,a.snippet,a.body||' '||COALESCE(f.body,'') AS body FROM folio_search_dirty d JOIN articles a ON a.id=d.id LEFT JOIN full_stories f ON f.id=a.id AND f.link=a.link LIMIT 100"
+      : "SELECT a.id,a.title,a.snippet,a.body FROM folio_search_dirty d JOIN articles a ON a.id=d.id LIMIT 100",
+  );
+  const put = db.prepare(
+    "INSERT OR REPLACE INTO folio_search(rowid,title,snippet,body) VALUES(?,?,?,?)",
+  );
+  const clear = db.prepare("DELETE FROM folio_search_dirty WHERE id=?");
+  const indexBatch = db.transaction(() => {
+    const rows = batch.all();
+    for (const a of rows) {
+      const plain = a.body.replace(/<[^<>]+>/g, " ");
+      put.run(
+        a.id,
+        a.title,
+        a.snippet,
+        plain.includes("&") ? load(plain, null, false).text() : plain,
+      );
+      clear.run(a.id);
+    }
+    return rows.length;
+  });
+  let indexing: Promise<void> | undefined;
+  async function index() {
+    while (indexBatch()) await Bun.sleep(0);
+  }
+  async function matches(f: SearchFilter, state = true) {
+    const conditions: string[] = [
+      "a.feedId IN (SELECT id FROM feeds WHERE paused=0)",
+    ];
+    const args: (string | number)[] = [];
+    function add(clause: string, value: string | number) {
+      conditions.push(clause);
+      args.push(value);
+    }
+    if (f.text) {
+      await (indexing ??= index().finally(() => {
+        indexing = undefined;
+      }));
+      add(
+        "a.id IN (SELECT rowid FROM folio_search WHERE folio_search MATCH ?)",
+        expression(f),
+      );
+    }
+    if (f.feed) add("a.feedId=?", f.feed);
+    if (f.folder)
+      add("a.feedId IN (SELECT id FROM feeds WHERE folder=?)", f.folder);
+    if (f.since) add("a.published>=?", f.since);
+    if (f.until) add("a.published<?", f.until);
+    if (state && f.state !== "all")
+      conditions.push(
+        f.state === "read"
+          ? "a.seen=1"
+          : f.state === "unread"
+            ? "a.seen=0"
+            : "a.saved>0",
+      );
+    const where = conditions.length ? " WHERE " + conditions.join(" AND ") : "";
+    return db
+      .query<{ id: number }, (number | string)[]>(
+        "SELECT a.id FROM articles a" +
+          where +
+          " ORDER BY a.published DESC,a.id DESC",
+      )
+      .all(...args)
+      .map((r) => r.id);
+  }
+  app.post("/api/collections/search", async (c) => {
+    const filter = filterInput(await c.req.json());
+    if (!filter)
+      return c.json({ error: "Check your keywords and date range." }, 400);
+    return c.json({ ids: await matches(filter) });
+  });
+  // Idle library polling should not regroup every headline. Account for
+  // changes on both this connection and a separate command line importer.
+  const revision = db.prepare<{ key: string }, []>(
+    "SELECT total_changes() || '/' || data_version AS key FROM pragma_data_version",
+  );
+  let duplicateCache: { key: string; groups: number[][] } | undefined;
+  app.get("/api/collections", async (c) => {
+    const saved = db
+      .query<
+        {
+          id: number;
+          name: string;
+          kind: Rule["kind"];
+          enabled: number;
+          filter: string;
+        },
+        []
+      >("SELECT * FROM folio_rules ORDER BY name COLLATE NOCASE")
+      .all();
+    const rules: Rule[] = [];
+    for (const row of saved) {
+      const filter: SearchFilter = JSON.parse(row.filter);
+      // The client applies mutable read and bookmark states immediately.
+      const ids = row.enabled ? await matches(filter, false) : [];
+      rules.push({ ...row, enabled: !!row.enabled, filter, ids });
+    }
+    const key = revision.get()!.key;
+    if (duplicateCache?.key !== key) {
+      const groups = duplicateGroups(
+        db
+          .query<StoryKey, []>(
+            "SELECT id,feedId,published,title,canonical FROM articles WHERE feedId IN (SELECT id FROM feeds WHERE paused=0) ORDER BY published DESC,id DESC",
+          )
+          .all(),
+      );
+      duplicateCache = { key, groups };
+    }
+    return c.json({ rules, duplicates: duplicateCache.groups });
+  });
+  app.post("/api/collections", async (c) => {
+    const input = await c.req.json();
+    const filter = filterInput(input?.filter);
+    const name = typeof input?.name === "string" ? input.name.trim() : "";
+    if (
+      !filter ||
+      !name ||
+      name.length > 80 ||
+      !["smart", "mute"].includes(input?.kind)
+    )
+      return c.json({ error: "Enter a name and a valid filter." }, 400);
+    if (input.kind === "mute" && (!filter.text || filter.state !== "all"))
+      return c.json({ error: "Enter keywords to mute." }, 400);
+    const values = [name, input.kind, JSON.stringify(filter)] as const;
+    if (input.id !== undefined) {
+      if (!Number.isSafeInteger(input.id)) return c.notFound();
+      const result = db
+        .query("UPDATE folio_rules SET name=?,kind=?,filter=? WHERE id=?")
+        .run(...values, input.id);
+      if (!result.changes) return c.notFound();
+      return c.json({ id: input.id });
+    }
+    if (
+      db
+        .query<{ count: number }, []>(
+          "SELECT COUNT(*) AS count FROM folio_rules",
+        )
+        .get()!.count >= 100
+    )
+      return c.json({ error: "Remove a filter before saving another." }, 400);
+    const result = db
+      .query("INSERT INTO folio_rules(name,kind,filter) VALUES(?,?,?)")
+      .run(...values);
+    return c.json({ id: Number(result.lastInsertRowid) });
+  });
+  app.patch("/api/collections/:id", async (c) => {
+    const input = await c.req.json();
+    if (typeof input?.enabled !== "boolean")
+      return c.json({ error: "Choose a filter state." }, 400);
+    const id = Number(c.req.param("id"));
+    if (
+      !Number.isSafeInteger(id) ||
+      !db
+        .query("UPDATE folio_rules SET enabled=? WHERE id=?")
+        .run(Number(input.enabled), id).changes
+    )
+      return c.notFound();
+    return c.json({ ok: true });
+  });
+  app.delete("/api/collections/:id", (c) => {
+    const id = Number(c.req.param("id"));
+    if (
+      !Number.isSafeInteger(id) ||
+      !db.query("DELETE FROM folio_rules WHERE id=?").run(id).changes
+    )
+      return c.notFound();
+    return c.json({ ok: true });
+  });
+  return app;
+}

@@ -1,4 +1,5 @@
-import { useState, useEffect, useEffectEvent, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import {
   Bookmark,
   Check,
@@ -7,31 +8,40 @@ import {
   Circle,
   CircleCheck,
   Copy,
+  Ellipsis,
   ExternalLink,
+  Expand,
+  Focus,
+  LayoutPanelTop,
+  CloudDownload,
+  CloudOff,
 } from "lucide-react";
 import {
   Modal,
-  useDialogClosing,
-  api,
   time,
   Picture,
   SourceIcon,
   IconButton,
   sourceName,
-  Spinner,
   type Article,
   type Feed,
   type Action,
 } from "./common";
 import "./reader.css";
-import { imageUrl } from "./images";
+import { Gallery, coverSlides, type BoardAction } from "./Gallery";
+import { ReaderBody, type ReadingProgress } from "./ReaderBody";
+export { StoryList } from "./StoryList";
 
 export type StoryProps = {
   article: Article;
   feed: Feed;
   open: () => void;
   act: (action: Action) => void;
+  onBoard?: BoardAction;
+  onOffline?: (article: Article, full?: boolean) => void;
+  offline?: boolean;
 };
+
 export function Story({
   article: a,
   feed,
@@ -39,14 +49,36 @@ export function Story({
   act,
   featured = false,
   priority,
-}: StoryProps & { featured?: boolean; priority?: "high" | "auto" | "low" }) {
+  covers,
+  offline,
+  onOffline,
+  onBoard,
+  duplicates,
+  onDuplicates,
+}: StoryProps & {
+  featured?: boolean;
+  priority?: "high" | "auto" | "low";
+  covers?: Article[];
+  duplicates?: number;
+  onDuplicates?: () => void;
+}) {
+  const [gallery, setGallery] = useState<ReturnType<typeof coverSlides>>();
+  const [actions, setActions] = useState(false);
+  const preview = () => setGallery(coverSlides(covers ?? [a], a));
   return (
     <article
       data-article-id={a.id}
       data-unread-id={a.seen ? undefined : a.id}
       className={(featured ? "feature" : "story") + (a.seen ? " seen" : "")}
     >
-      {priority && <Picture article={a} feed={feed} priority={priority} />}
+      {priority && (
+        <Picture
+          article={a}
+          feed={feed}
+          priority={priority}
+          preview={featured ? undefined : preview}
+        />
+      )}
       <div className="story-text">
         <div className="byline">
           <SourceIcon feed={feed} />
@@ -55,6 +87,15 @@ export function Story({
           <time dateTime={new Date(a.published).toISOString()}>
             {time(a.published)}
           </time>
+          {!!duplicates && duplicates > 1 && onDuplicates && (
+            <button
+              className="source-count"
+              onClick={onDuplicates}
+              aria-label={`View ${duplicates} sources`}
+            >
+              {duplicates} sources
+            </button>
+          )}
         </div>
         <h3>
           <button onClick={open}>{a.title}</button>
@@ -62,6 +103,11 @@ export function Story({
         {!featured && a.snippet && a.snippet !== a.title && <p>{a.snippet}</p>}
       </div>
       <div className="story-controls">
+        {featured && a.image && (
+          <IconButton label="View photo" onClick={preview}>
+            <Expand />
+          </IconButton>
+        )}
         <Save article={a} act={act} />
         {!featured && (
           <IconButton
@@ -72,10 +118,73 @@ export function Story({
             {a.seen ? <CircleCheck /> : <Circle />}
           </IconButton>
         )}
+        {(onOffline || onBoard) && (
+          <IconButton
+            label="Article actions"
+            onClick={() => setActions(true)}
+            aria-haspopup="dialog"
+          >
+            {offline ? <CloudDownload /> : <Ellipsis />}
+          </IconButton>
+        )}
       </div>
+      {gallery && (
+        <Gallery
+          {...gallery}
+          close={() => setGallery(undefined)}
+          onBoard={onBoard}
+        />
+      )}
+      {actions &&
+        createPortal(
+          <Modal
+            title="Article actions"
+            className="story-actions"
+            onClose={() => setActions(false)}
+          >
+            <p>{a.title}</p>
+            {onBoard && (
+              <button
+                className="button"
+                onClick={() => {
+                  setActions(false);
+                  onBoard(a);
+                }}
+              >
+                <LayoutPanelTop /> Save article to board
+              </button>
+            )}
+            {onOffline && (
+              <button
+                className="button"
+                aria-pressed={offline}
+                onClick={() => {
+                  setActions(false);
+                  onOffline(a);
+                }}
+              >
+                {offline ? <CloudOff /> : <CloudDownload />}
+                {offline ? "Remove offline copy" : "Save offline"}
+              </button>
+            )}
+            {a.image && (
+              <button
+                className="button"
+                onClick={() => {
+                  setActions(false);
+                  preview();
+                }}
+              >
+                <Expand /> View photo
+              </button>
+            )}
+          </Modal>,
+          document.body,
+        )}
     </article>
   );
 }
+
 function Save({ article, act }: { article: Article; act: StoryProps["act"] }) {
   return (
     <IconButton
@@ -89,83 +198,6 @@ function Save({ article, act }: { article: Article; act: StoryProps["act"] }) {
   );
 }
 
-type ArticleBody = { body: string; embeddedCover: boolean };
-type ReaderContentProps = {
-  article: Article;
-  onLoaded: (id: number) => void;
-};
-
-function ReaderContent({ article: a, onLoaded }: ReaderContentProps) {
-  const [result, setResult] = useState<ArticleBody | "error" | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const closing = useDialogClosing();
-  const reportLoaded = useEffectEvent((id: number) => {
-    if (!closing) onLoaded(id);
-  });
-  useEffect(() => {
-    let active = true;
-    api<ArticleBody>("articles/" + a.id).then(
-      (response) => {
-        if (!active) return;
-        if (typeof response?.body !== "string") {
-          setResult("error");
-          return;
-        }
-        setResult(response);
-        reportLoaded(a.id);
-      },
-      () => {
-        if (active) setResult("error");
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [a.id, attempt]);
-
-  if (result === null) return <Spinner />;
-  if (result === "error") {
-    return (
-      <div className="reader-error" role="alert">
-        <p>Couldn’t load this article.</p>
-        <button
-          className="button"
-          onClick={() => {
-            setResult(null);
-            setAttempt((n) => n + 1);
-          }}
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-  const { body, embeddedCover } = result;
-  return (
-    <div
-      onErrorCapture={(event) => {
-        if (event.target instanceof HTMLImageElement)
-          event.target.hidden = true;
-      }}
-    >
-      {a.image && !embeddedCover && (
-        <img
-          className="reader-cover"
-          src={imageUrl(a, "full")}
-          fetchPriority="high"
-          decoding="async"
-          alt=""
-        />
-      )}
-      {body && body.trim() !== "Comments" ? (
-        <div className="prose" dangerouslySetInnerHTML={{ __html: body }} />
-      ) : (
-        <p className="prose">{a.snippet}</p>
-      )}
-    </div>
-  );
-}
-
 export function Reader({
   article: a,
   feed,
@@ -173,23 +205,56 @@ export function Reader({
   close,
   prev,
   next,
-  onLoaded,
+  ...content
 }: Omit<StoryProps, "open"> &
-  ReaderContentProps & {
+  ReadingProgress & {
+    onLoaded: (id: number) => void;
     close: () => void;
     prev?: () => void;
     next?: () => void;
   }) {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [focus, setFocus] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setCopied(false);
     setFailed(false);
-    scroll.current?.scrollTo(0, 0);
   }, [a.id]);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (
+        event.key.toLowerCase() !== "f" ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      )
+        return;
+      if (
+        !(event.target instanceof HTMLElement) ||
+        !event.target
+          .closest("dialog")
+          ?.matches(".reader:not([data-closing])") ||
+        event.target.matches("input,textarea,[contenteditable]")
+      )
+        return;
+      event.preventDefault();
+      scroll.current
+        ?.closest("dialog")
+        ?.querySelector<HTMLButtonElement>(".focus-reader")
+        ?.focus({ preventScroll: true });
+      setFocus((on) => !on);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   return (
-    <Modal title="Reader" className="reader" onClose={close}>
+    <Modal
+      title="Reader"
+      className={"reader" + (focus ? " reader-focus" : "")}
+      onClose={close}
+    >
       <div className="reader-tools">
         <IconButton label="Previous article" disabled={!prev} onClick={prev}>
           <ChevronLeft />
@@ -198,6 +263,14 @@ export function Reader({
           <ChevronRight />
         </IconButton>
         <span />
+        <IconButton
+          label={focus ? "Exit focus mode (F)" : "Focus mode (F)"}
+          className="focus-reader"
+          aria-pressed={focus}
+          onClick={() => setFocus(!focus)}
+        >
+          <Focus />
+        </IconButton>
         <Save article={a} act={act} />
         <IconButton
           label={a.seen ? "Mark unread" : "Mark read"}
@@ -205,31 +278,35 @@ export function Reader({
         >
           {a.seen ? <CircleCheck /> : <Circle />}
         </IconButton>
-        <IconButton
-          label={copied ? "Copied" : "Copy link"}
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(a.link);
-              setCopied(true);
-            } catch {
-              setFailed(true);
-            }
-          }}
-        >
-          {copied ? <Check /> : <Copy />}
-        </IconButton>
-        <a
-          className="icon"
-          title="Open original"
-          aria-label="Open original"
-          href={a.link}
-          target="_blank"
-          rel="noreferrer"
-        >
-          <ExternalLink />
-        </a>
+        {a.link && (
+          <>
+            <IconButton
+              label={copied ? "Copied" : "Copy link"}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(a.link);
+                  setCopied(true);
+                } catch {
+                  setFailed(true);
+                }
+              }}
+            >
+              {copied ? <Check /> : <Copy />}
+            </IconButton>
+            <a
+              className="icon"
+              title="Open original"
+              aria-label="Open original"
+              href={a.link}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <ExternalLink />
+            </a>
+          </>
+        )}
       </div>
-      <div className="reading" ref={scroll}>
+      <div key={a.id} className="reading" ref={scroll}>
         <div className="byline">
           <SourceIcon key={feed.id} feed={feed} />
           <span className="truncate">{sourceName(feed.title)}</span>
@@ -239,18 +316,20 @@ export function Reader({
           })}
         </div>
         <h2>{a.title}</h2>
-        {failed && (
+        {failed && a.link && (
           <input readOnly value={a.link} onFocus={(e) => e.target.select()} />
         )}
-        <ReaderContent key={a.id} article={a} onLoaded={onLoaded} />
-        <a
-          className="button primary"
-          href={a.link}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Read original <ExternalLink />
-        </a>
+        <ReaderBody article={a} {...content} />
+        {a.link && (
+          <a
+            className="button primary"
+            href={a.link}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Read original <ExternalLink />
+          </a>
+        )}
       </div>
     </Modal>
   );

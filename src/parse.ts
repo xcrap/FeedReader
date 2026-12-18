@@ -10,15 +10,35 @@ export type Subscription = {
   folder: string;
 };
 
-export function outlines(xml: string) {
+export function outlineReport(xml: string, known: Subscription[] = []) {
   const $ = load(xml, { xml: true });
-  const entries = new Map<string, Subscription>();
+  const entries: Subscription[] = [];
+  const key = (url: string) => url.replace(/^http:/, "https:");
+  const seen = new Set(known.map((f) => key(f.url)));
+  let duplicates = 0,
+    invalid = 0;
   $("outline[xmlUrl]").each((_, el) => {
-    const node = $(el),
-      folder = node.parents("outline").first();
+    const node = $(el);
     const url = webUrl(node.attr("xmlUrl"));
-    if (!url || entries.has(url)) return;
-    entries.set(url, {
+    if (!url) {
+      invalid++;
+      return;
+    }
+    if (seen.has(key(url))) {
+      duplicates++;
+      return;
+    }
+    seen.add(key(url));
+    const folder = node
+      .parents("outline")
+      .toArray()
+      .reverse()
+      .map((parent) =>
+        ($(parent).attr("title") || $(parent).attr("text") || "").trim(),
+      )
+      .filter(Boolean)
+      .join(" / ");
+    entries.push({
       url,
       site: webUrl(node.attr("htmlUrl")),
       title: (
@@ -26,12 +46,14 @@ export function outlines(xml: string) {
         node.attr("text") ||
         new URL(url).hostname
       ).slice(0, 200),
-      folder: (folder.attr("title") || folder.attr("text") || "Unsorted")
-        .trim()
-        .slice(0, 80),
+      folder: (folder || "Unsorted").slice(0, 80),
     });
   });
-  return [...entries.values()];
+  return { entries, duplicates, invalid };
+}
+
+export function outlines(xml: string) {
+  return outlineReport(xml).entries;
 }
 
 export function exportOpml(feeds: Subscription[]) {
@@ -69,7 +91,7 @@ function photoUrl(base: string, ...sources: (string | undefined)[]) {
   return "";
 }
 
-function articleHtml(html: string, base: string) {
+export function articleHtml(html: string, base: string) {
   let photoCount = 0;
   let firstImage = "";
   const discard = () => ({ tagName: "span", attribs: {} });
@@ -215,8 +237,19 @@ export function parseFeed(xml: string, base: string) {
           .first()
           .attr("href") || field("link");
       // Opaque identifiers are not relative links.
-      const link = webUrl(href, site, true) || webUrl(guid, undefined, true);
-      if (!link) return [];
+      const rssId = item.children("guid").first();
+      const permalink =
+        rssId.attr("isPermaLink")?.toLowerCase() !== "false"
+          ? webUrl(rssId.text(), undefined, true)
+          : "";
+      const link = webUrl(href, site, true) || permalink;
+      if (
+        !link &&
+        (!guid ||
+          !item.children("title,description,content,summary,content\\:encoded")
+            .length)
+      )
+        return [];
       const date = Date.parse(
         field("pubDate") ||
           field("published") ||
@@ -238,7 +271,7 @@ export function parseFeed(xml: string, base: string) {
         field("summary");
       return {
         ...articleFields(
-          link,
+          link || site,
           field("title"),
           html,
           item
@@ -249,6 +282,9 @@ export function parseFeed(xml: string, base: string) {
             .attr("url"),
           item.find("media\\:thumbnail").first().attr("url"),
         ),
+        // Resolve relative media against the publisher, but never offer its
+        // homepage as a fabricated article permalink.
+        link,
         guid,
         published,
       };

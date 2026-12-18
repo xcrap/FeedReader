@@ -6,21 +6,37 @@ Folio is a personal RSS and Atom reader built with Bun, TypeScript, React and SQ
 
 Today brings together articles published since midnight in your browser's time zone. Highlights picks a recent illustrated story from each of several sources. Use the arrows to cycle through them. All articles includes older posts.
 
-Choose list, grid or compact view. More articles appear automatically as you approach the end. On your next visit, Folio reopens the last collection at the same article. Click the current folder again to jump to the beginning.
+Choose list, grid, compact or masonry view. Masonry keeps the original proportions of photos. Select an image to browse the gallery with the arrow keys or a swipe. Select the headline to open the story. More articles appear automatically as you approach the end. On your next visit, Folio reopens the last collection at the same article. Click the current folder again to jump to the beginning.
 
 Folders open with unread stories by default. Select **Archives** to browse stories you have already read, then **Unread** to return. Folder search includes both groups. If every story is read, the folder opens with just the **Archives** button. Finishing the last story while scrolling leaves that screen in place until you navigate away.
 
 Folio prepares smaller covers for up to 2,400 images across subscriptions, even when the browser is closed. It keeps a private image cache in SQLite and trims it to 384 MiB and 14 days during refresh. The browser also preloads covers around each folder's reading position unless data saving is enabled. Opening an article starts loading its inline photos.
 
-Open **Folder preferences** beside a folder title to choose its layout, sort order, unread filter and whether scrolling marks stories as read. These settings apply to the folder and its individual feeds. Preferences and scroll positions stay in this browser.
+Open **Folder preferences** beside a folder title to choose its layout, sort order, unread filter and whether scrolling marks stories as read. These settings apply to the folder and its individual feeds. Folio keeps a local copy and syncs folder settings, the last collection and reading positions through SQLite. **Continue reading** returns to the last unfinished article at the saved paragraph.
 
-New articles wait behind a small notice while you read. Select the notice to go to the first arrival in your chosen order. Search stays within the current collection. For a library wide search, select **All articles** first.
+New articles wait behind a small notice while you read. Select the notice to go to the first arrival in your chosen order. Search stays within the current collection. Use **Advanced search** to search the whole active library by title, article text, folder, publication, read status, bookmark or date. The text index includes the feed version and any full article already fetched.
 
-Open an article to read its publisher's text and inline photos. Some feeds provide only a summary. Read original opens the publisher's page. If loading fails, use Retry. Folio adds the article to reading history once it loads. Bookmarks, reading history and unread status persist in SQLite.
+Open an article to read its publisher's text and inline photos. When a feed only provides a summary, **Full article** tries to extract the text from the public page. Folio sanitizes the result and caches it for a day before checking again. If the page cannot be read, the feed version remains available. **Read original** opens the publisher's page. If loading fails, use Retry. Folio adds the article to reading history once it loads. Bookmarks, reading history and unread status persist in SQLite.
 
 Scrolling a story completely past the top marks it as read. Reaching the end also marks the final visible stories as read. If everything fits on one screen, scroll down once to finish it. Only stories you open appear in Recently read. With Unread only enabled, stories you scroll past stay in place until you change views or reset the filter.
 
 Click the number beside a folder or an individual feed to mark its unread stories as read. This works from any view. Undo restores the previous unread items.
+
+## Library tools
+
+1. **Daily digest** picks up to 12 stories from the last 24 hours. It favors fresh articles, varies folders and publications, and includes only one story from each duplicate group.
+2. **Advanced search** lets you save a smart folder or mute keywords. A comma separates alternative phrases. Preview the matches before saving. Muting hides matches from normal views and counts. Use **Manage** to see muted articles, edit rules or turn them off. Read status stays intact.
+3. **Duplicate groups** in **Manage** shows coverage from different sources that share a link or a long matching headline. The sources button on a story opens its group. Each article retains its own bookmark and read status.
+4. **Moodboards** collect articles, gallery photos and quotes. Select text in the reader to save a quote. Give the board a name and add an optional note. A clip keeps its title, link, quote, note and any photo you explicitly clipped if you later remove the feed.
+5. **Reading statistics** counts opened, saved and read stories in the current library. Read includes scrolling and bulk actions. Select a publication to see its articles.
+
+## Offline reading
+
+Choose **Save offline** from article actions or the reader. To download the extracted text, open **Full article** first. The **Offline** view lists copies on this device. Unavailable images may be missing. Bookmarks and read status sync when the connection returns.
+
+Offline reading requires HTTPS or localhost, service workers and available browser storage. Only download on a trusted device. The browser stores selected stories and photos locally. Access follows the current session expiry. Sign out clears these downloads. Removing a local copy leaves the online article intact.
+
+## Keyboard shortcuts
 
 | Shortcut                  | Action                                           |
 | :------------------------ | :----------------------------------------------- |
@@ -29,11 +45,14 @@ Click the number beside a folder or an individual feed to mark its unread storie
 | K                         | Move to the previous story                       |
 | S                         | Toggle the bookmark in the reader                |
 | M                         | Toggle read status in the reader                 |
+| F                         | Toggle focus mode in the timeline or reader      |
+| N                         | Go to the next folder with unread articles       |
+| Left or right arrow       | Previous or next article or gallery photo        |
 | Escape                    | Close the current dialog                         |
 
 ## Setup
 
-Use Bun 1.4 or newer. From the project directory, run the following commands.
+Use Bun 1.4 or newer with SQLite FTS5 support. From the project directory, run the following commands.
 
 ```sh
 bun install --frozen-lockfile
@@ -69,13 +88,17 @@ Open [localhost:3999](http://localhost:3999). Rebuild after editing the interfac
 
 Select **Add feed** and enter a site or direct feed address. Choose an existing folder or enter a new name. In **Settings**, select a subscription to rename it, change its address, move it or remove it. Removal deletes that feed's articles and bookmarks.
 
+**Add feed** includes **Discover feeds**. Folio ranks a small catalogue on your server using titles and folders of opened and saved stories. Preview a publication before subscribing. Reading history stays on your server.
+
+Select **Organize** in **Settings** to move several feeds, rename a folder, or pause and resume subscriptions. Pausing hides a source from the active timeline and stops scheduled checks. Bookmarks and history remain available. Folder renames carry over saved filters, preferences and reading positions.
+
 For a publisher without usable XML, Folio can also read a public WordPress posts endpoint or a photo section with illustrated links dated in the URL. Section entries use the visible headline, summary and image. Read original takes you to the publisher. These sources depend on the publisher keeping its current format.
 
 Feed health distinguishes a successful connection from a recently published article. It shows when a source has no articles or its newest article is over 90 days old.
 
 Use **Settings** and select **Unavailable** to see failed sources, reasons and the last successful check when known. Retry one source or all failed feeds. You can rename and move a source while it is offline. When changing its address, preview the new feed before saving. Folio keeps bookmarks and reading history with that subscription.
 
-Import or export subscriptions in OPML from Settings. For an initial import from disk, run `bun run import /path/to/subscriptions.opml`. The importer keeps one folder per unique address and skips duplicates. OPML carries subscriptions only. To back up articles and reading history, use the SQLite backup command on `data/library.sqlite` and protect the resulting file.
+Import or export subscriptions in OPML from Settings. The import preview lists new subscriptions, duplicates and invalid addresses before you confirm. For an initial import from disk, run `bun run import /path/to/subscriptions.opml`. The importer keeps one folder per unique address and skips duplicates. OPML carries subscriptions only. To back up articles and reading history, use the SQLite backup command on `data/library.sqlite` and protect the resulting file.
 
 While running, Folio checks active feeds about every 15 minutes. Unavailable feeds remain in the library and retry every 12 hours. Refresh requests an earlier check. Each source retains its newest 300 entries plus opened or bookmarked stories. The reader fetches publisher images and may request recent article pages for missing preview metadata. It accepts public HTTP and HTTPS sources on standard ports with IPv4 connectivity.
 

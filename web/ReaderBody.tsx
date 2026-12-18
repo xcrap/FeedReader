@@ -1,0 +1,342 @@
+import {
+  useState,
+  useRef,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+} from "react";
+import {
+  CloudDownload,
+  CloudOff,
+  FileText,
+  LayoutPanelTop,
+  Quote,
+} from "lucide-react";
+import { api, Spinner, useDialogClosing, type Article } from "./common";
+import { Gallery, type BoardAction, type Slide } from "./Gallery";
+import { imageUrl } from "./images";
+
+type ArticleBody = { body: string; embeddedCover: boolean };
+export type ReadingProgress = {
+  initialParagraph?: number;
+  initialFull?: boolean;
+  onProgress?: (id: number, paragraph: number, full?: boolean) => void;
+};
+
+type ReaderProps = ReadingProgress & {
+  article: Article;
+  onLoaded: (id: number) => void;
+  onBoard?: BoardAction;
+  offline?: boolean;
+  onOffline?: (article: Article, full?: boolean) => void;
+};
+
+export function ReaderBody({
+  article: a,
+  onLoaded,
+  initialParagraph,
+  initialFull,
+  onProgress,
+  onBoard,
+  offline,
+  onOffline,
+}: ReaderProps) {
+  const [summary, setSummary] = useState<ArticleBody | "error" | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [complete, setComplete] = useState<ArticleBody>();
+  const [wantFull, setWantFull] = useState(!!initialFull && !!a.link);
+  const full = wantFull && !!complete;
+  const loading = wantFull && !complete;
+  const [failed, setFailed] = useState(false);
+  const [quote, setQuote] = useState("");
+  const [gallery, setGallery] = useState<{ items: Slide[]; start: number }>();
+  const closing = useDialogClosing();
+  const reportLoaded = useEffectEvent((id: number) => {
+    if (!closing) onLoaded(id);
+  });
+  const result = full ? complete : summary;
+  const html = result && result !== "error" ? result.body : "";
+  const markup = useMemo(() => ({ __html: html }), [html]);
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let active = true;
+    api<ArticleBody>("articles/" + a.id).then(
+      (response) => {
+        if (!active) return;
+        if (typeof response?.body !== "string") {
+          setSummary("error");
+          return;
+        }
+        setSummary(response);
+        reportLoaded(a.id);
+      },
+      () => {
+        if (active) setSummary("error");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [a.id, attempt]);
+
+  useEffect(() => {
+    if (!loading || !summary || summary === "error" || closing) return;
+    let active = true;
+    setFailed(false);
+    api<ArticleBody>("articles/" + a.id + "/full")
+      .then((response) => {
+        if (typeof response?.body !== "string" || !response.body.trim())
+          throw new Error();
+        if (active) setComplete(response);
+      })
+      .catch(() => {
+        if (active) {
+          setFailed(true);
+          setWantFull(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [a.id, loading, summary, closing]);
+
+  const progress = useEffectEvent((paragraph: number, isFull: boolean) =>
+    onProgress?.(a.id, paragraph, isFull),
+  );
+  const positions = useRef({
+    feed: initialFull ? 0 : (initialParagraph ?? 0),
+    full: initialFull ? (initialParagraph ?? 0) : 0,
+  });
+  const previous = useRef(!!initialFull);
+  useLayoutEffect(() => {
+    const node = content.current;
+    const scroller = node?.closest<HTMLElement>(".reading");
+    if (!node || !scroller) return;
+    const photos = Array.from(node.querySelectorAll<HTMLImageElement>("img"));
+    photos.forEach((photo, i) => {
+      photo.tabIndex = 0;
+      photo.setAttribute("role", "button");
+      photo.setAttribute(
+        "aria-label",
+        "View photo " + (i + 1) + (photo.alt ? ", " + photo.alt : ""),
+      );
+    });
+    const blocks = Array.from(node.querySelectorAll<HTMLElement>(".prose > *"));
+    const mode = full ? "full" : "feed";
+    let last = positions.current[mode];
+    if (previous.current !== full && !loading && !failed) {
+      previous.current = full;
+      progress(last, full);
+    }
+    const target = blocks[last - 1];
+    if (!target) scroller.scrollTop = 0;
+    let restoring = !!target;
+    const restore = () => {
+      if (target && restoring)
+        scroller.scrollTop +=
+          target.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top -
+          14;
+    };
+    restore();
+    const observer = new ResizeObserver(restore);
+    if (restoring) observer.observe(node);
+    const begin = () => {
+      restoring = false;
+      observer.disconnect();
+    };
+    const inputs = ["wheel", "pointerdown", "touchstart", "keydown"];
+    for (const input of inputs)
+      scroller.addEventListener(input, begin, { passive: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function save() {
+      if (!scroller || restoring || !blocks.length) return;
+      const edge = scroller.getBoundingClientRect().top;
+      const end =
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
+      const value =
+        end || scroller.scrollTop < 20
+          ? 0
+          : blocks.findIndex(
+              (block) => block.getBoundingClientRect().bottom > edge + 14,
+            ) + 1;
+      if (last !== value) {
+        positions.current[mode] = last = value;
+        progress(value, full);
+      }
+    }
+    const flush = () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      save();
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(flush, 450);
+    };
+    scroller.addEventListener("scroll", schedule);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      observer.disconnect();
+      flush();
+      window.removeEventListener("pagehide", flush);
+      scroller.removeEventListener("scroll", schedule);
+      for (const input of inputs) scroller.removeEventListener(input, begin);
+    };
+  }, [result, full]);
+
+  useEffect(() => {
+    if (!onBoard) return;
+    const selection = () => {
+      const value = document.getSelection();
+      if (
+        value &&
+        content.current?.contains(value.anchorNode) &&
+        content.current.contains(value.focusNode)
+      )
+        setQuote(value.toString().trim().slice(0, 1800));
+      else setQuote("");
+    };
+    document.addEventListener("selectionchange", selection);
+    return () => document.removeEventListener("selectionchange", selection);
+  }, [!!onBoard]);
+
+  function viewPhoto(image: HTMLImageElement) {
+    const photos = Array.from(
+      content.current!.querySelectorAll<HTMLImageElement>("img:not([hidden])"),
+    );
+    const start = photos.indexOf(image);
+    if (start < 0) return;
+    setGallery({
+      start,
+      items: photos.map((photo) => ({
+        article: a,
+        src: photo.getAttribute("src")!,
+        caption:
+          photo
+            .closest("figure")
+            ?.querySelector("figcaption")
+            ?.textContent?.trim() ||
+          photo.alt ||
+          a.title,
+      })),
+    });
+  }
+  if (result === "error")
+    return (
+      <div className="reader-error" role="alert">
+        <p>Couldn’t load this article.</p>
+        <button
+          className="button"
+          onClick={() => {
+            setSummary(null);
+            setAttempt((n) => n + 1);
+          }}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  if (!result) return <Spinner />;
+  return (
+    <>
+      <div className="reader-actions">
+        {a.link && (
+          <button
+            className="button"
+            aria-pressed={full}
+            disabled={loading}
+            onClick={() => setWantFull(!full)}
+          >
+            {loading ? <Spinner /> : <FileText />}
+            {full
+              ? "Show feed version"
+              : failed
+                ? "Retry full article"
+                : "Full article"}
+          </button>
+        )}
+        {onBoard && (
+          <button className="button" onClick={() => onBoard(a)}>
+            <LayoutPanelTop /> Save to board
+          </button>
+        )}
+        {onOffline && (
+          <button
+            className="button"
+            aria-pressed={offline}
+            disabled={loading && !offline}
+            onClick={() => onOffline(a, full)}
+          >
+            {offline ? <CloudOff /> : <CloudDownload />}
+            {offline ? "Remove offline copy" : "Save offline"}
+          </button>
+        )}
+      </div>
+      {failed && (
+        <p className="reader-error" role="status">
+          Full text unavailable. Showing the feed version.
+        </p>
+      )}
+      <div
+        ref={content}
+        onErrorCapture={(event) => {
+          if (event.target instanceof HTMLImageElement)
+            event.target.hidden = true;
+        }}
+        onClick={(event) => {
+          if (
+            event.target instanceof HTMLImageElement &&
+            !event.ctrlKey &&
+            !event.metaKey
+          ) {
+            event.preventDefault();
+            viewPhoto(event.target);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.target instanceof HTMLImageElement &&
+            (event.key === "Enter" || event.key === " ")
+          ) {
+            event.preventDefault();
+            viewPhoto(event.target);
+          }
+        }}
+      >
+        {a.image && !result.embeddedCover && (
+          <img
+            className="reader-cover"
+            src={imageUrl(a, "full")}
+            fetchPriority="high"
+            decoding="async"
+            alt=""
+          />
+        )}
+        {html && html.trim() !== "Comments" ? (
+          <div className="prose" dangerouslySetInnerHTML={markup} />
+        ) : (
+          <p className="prose">{a.snippet}</p>
+        )}
+      </div>
+      {onBoard && quote && (
+        <button
+          className="button save-quote"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onBoard(a, undefined, quote)}
+        >
+          <Quote /> Save quote to board
+        </button>
+      )}
+      {gallery && (
+        <Gallery
+          {...gallery}
+          close={() => setGallery(undefined)}
+          onBoard={onBoard}
+        />
+      )}
+    </>
+  );
+}

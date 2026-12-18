@@ -6,6 +6,7 @@ export type Feed = Subscription & {
   id: number;
   checked: number;
   lastSuccess: number;
+  paused?: number;
   error: string;
 };
 export type Article = {
@@ -42,7 +43,7 @@ function migrate(db: Database) {
       CREATE TABLE IF NOT EXISTS feeds(
         id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
         site TEXT NOT NULL, folder TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
-        lastSuccess INTEGER NOT NULL DEFAULT 0
+        lastSuccess INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0
       );
     `);
     if (!column.get("feeds", "lastSuccess")) {
@@ -51,6 +52,8 @@ function migrate(db: Database) {
         UPDATE feeds SET lastSuccess=checked WHERE error='';
       `);
     }
+    if (!column.get("feeds", "paused"))
+      db.exec("ALTER TABLE feeds ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
 
     // SQLite cannot remove the old UNIQUE(feedId,link) constraint in place.
     // Keep every original row, including any preexisting tracking duplicates.
@@ -146,8 +149,10 @@ export function openLibrary(filename = "data/library.sqlite") {
     ON CONFLICT(id) DO UPDATE SET
       guid=COALESCE(NULLIF(excluded.guid,''),articles.guid,''),
       guidHost=CASE WHEN excluded.guid='' THEN articles.guidHost ELSE excluded.guidHost END,
-      canonical=excluded.canonical,link=excluded.link,title=excluded.title,
-      snippet=COALESCE(NULLIF(excluded.snippet,''),articles.snippet), body=excluded.body,
+      canonical=COALESCE(NULLIF(excluded.canonical,''),articles.canonical),
+      link=COALESCE(NULLIF(excluded.link,''),articles.link),title=excluded.title,
+      snippet=COALESCE(NULLIF(excluded.snippet,''),articles.snippet),
+      body=COALESCE(NULLIF(excluded.body,''),articles.body),
       image=COALESCE(NULLIF(excluded.image,''),articles.image)
   `);
   const saveFeed = db.transaction(
@@ -178,7 +183,9 @@ export function openLibrary(filename = "data/library.sqlite") {
         const fragment = canonical.indexOf("#");
         const prior =
           (guid ? byGuid.get(id, guidHost, guid) : null) ??
-          byLink.get(id, canonical, guid, a.title, a.link, Number(shared)) ??
+          (canonical
+            ? byLink.get(id, canonical, guid, a.title, a.link, Number(shared))
+            : null) ??
           (fragment >= 0
             ? byLegacyAnchor.get(id, canonical.slice(0, fragment), a.title)
             : null);

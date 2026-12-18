@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowUpFromLine,
   ChevronRight,
+  Compass,
   LogOut,
   Plus,
   RefreshCw,
@@ -20,6 +21,14 @@ import {
   type Feed,
 } from "./common";
 import "./health.css";
+import { clearDownloads } from "./offline";
+import {
+  Discovery,
+  Organize,
+  ImportReview,
+  type Suggestion,
+  type ImportPlan,
+} from "./Subscriptions";
 
 type Panel = "add" | "settings" | Feed;
 type Preview = { title: string; titles: string[]; token: string };
@@ -67,7 +76,10 @@ export default function Manage({
     [busy, setBusy] = useState(false),
     [confirm, setConfirm] = useState(false),
     [filter, setFilter] = useState(""),
-    [failedOnly, setFailedOnly] = useState(false),
+    [health, setHealth] = useState<"all" | "failed" | "paused">("all"),
+    [organize, setOrganize] = useState(false),
+    [suggestions, setSuggestions] = useState<Suggestion[]>(),
+    [plan, setPlan] = useState<ImportPlan>(),
     [address, setAddress] = useState(
       typeof panel === "object" ? panel.url : "",
     ),
@@ -134,10 +146,19 @@ export default function Manage({
   function upload(file?: File) {
     if (!file) return;
     void submit(async () => {
-      const { count } = await api("import", "POST", await file.text());
-      changed();
-      notify(count ? count + " feeds added" : "No new subscriptions");
+      if (file.size > 2_000_000)
+        throw new Error("Choose an OPML file smaller than 2 MB.");
+      const xml = await file.text();
+      const response = await api("import/preview", "POST", xml);
+      setPlan({ ...response, xml });
     });
+  }
+  const controls = { feeds, busy, submit, changed, notify };
+  function back() {
+    setPlan(undefined);
+    setSuggestions(undefined);
+    setOrganize(false);
+    setError("");
   }
   const transfer = (
     <div className="transfer">
@@ -148,7 +169,10 @@ export default function Manage({
           type="file"
           accept=".opml,.xml"
           disabled={busy}
-          onChange={(e) => upload(e.target.files?.[0])}
+          onChange={(e) => {
+            upload(e.target.files?.[0]);
+            e.target.value = "";
+          }}
         />
       </label>
       {page === "settings" && (
@@ -182,30 +206,60 @@ export default function Manage({
       </span>
     );
   }
-  const broken = feeds.filter((f) => f.error).length;
+  const broken = feeds.filter((f) => !f.paused && f.error).length;
+  const paused = feeds.filter((f) => f.paused).length;
   const query = filter.trim().toLowerCase();
   const matches = feeds.filter(
     (f) =>
-      (!failedOnly || f.error) &&
+      (health === "all" ||
+        (health === "paused" ? f.paused : !f.paused && f.error)) &&
       (f.title + " " + f.folder).toLowerCase().includes(query),
   );
   return (
     <Modal
-      title={page === "settings" ? "Settings" : edit ? "Edit feed" : "Add feed"}
+      title={
+        plan
+          ? "Review import"
+          : suggestions
+            ? "Discover feeds"
+            : organize
+              ? "Organize feeds"
+              : page === "settings"
+                ? "Settings"
+                : edit
+                  ? "Edit feed"
+                  : "Add feed"
+      }
       onClose={close}
       className="manage"
     >
-      {panel === "settings" && page !== "settings" && !confirm && (
-        <button
-          className="health-back"
-          disabled={busy}
-          onClick={() => show("settings")}
-        >
-          <ArrowLeft /> Subscriptions
+      {(organize || suggestions) && (
+        <button className="health-back" disabled={busy} onClick={back}>
+          <ArrowLeft />
+          {organize ? "Subscriptions" : "Add feed"}
         </button>
       )}
+      {!plan &&
+        !suggestions &&
+        panel === "settings" &&
+        page !== "settings" &&
+        !confirm && (
+          <button
+            className="health-back"
+            disabled={busy}
+            onClick={() => show("settings")}
+          >
+            <ArrowLeft /> Subscriptions
+          </button>
+        )}
       {error && <p role="alert">{error}</p>}
-      {page === "settings" ? (
+      {plan ? (
+        <ImportReview {...controls} plan={plan} back={back} />
+      ) : suggestions ? (
+        <Discovery {...controls} items={suggestions} folder={folder} />
+      ) : organize ? (
+        <Organize {...controls} />
+      ) : page === "settings" ? (
         <>
           <div className="account">
             <span className="truncate">{email}</span>
@@ -215,6 +269,7 @@ export default function Manage({
               onClick={() =>
                 submit(async () => {
                   await api("logout", "POST");
+                  await clearDownloads();
                   location.assign("/");
                 })
               }
@@ -227,6 +282,11 @@ export default function Manage({
             <h3>
               Subscriptions <small>{feeds.length}</small>
             </h3>
+            {!!feeds.length && (
+              <button disabled={busy} onClick={() => setOrganize(true)}>
+                Organize
+              </button>
+            )}
             <button disabled={busy} onClick={() => show("add")}>
               <Plus />
               Add feed
@@ -241,16 +301,22 @@ export default function Manage({
           <div className="health-filters">
             <div role="group" aria-label="Feed health">
               <button
-                aria-pressed={!failedOnly}
-                onClick={() => setFailedOnly(false)}
+                aria-pressed={health === "all"}
+                onClick={() => setHealth("all")}
               >
                 All
               </button>
               <button
-                aria-pressed={failedOnly}
-                onClick={() => setFailedOnly(true)}
+                aria-pressed={health === "failed"}
+                onClick={() => setHealth("failed")}
               >
                 Unavailable {broken}
+              </button>
+              <button
+                aria-pressed={health === "paused"}
+                onClick={() => setHealth("paused")}
+              >
+                Paused {paused}
               </button>
             </div>
             {(broken > 0 || syncing) && (
@@ -263,11 +329,13 @@ export default function Manage({
           <div className="subscriptions">
             {!matches.length && (
               <p role="status" className="health-empty">
-                {failedOnly && !broken
-                  ? "No unavailable feeds"
-                  : query
-                    ? "No matching feeds"
-                    : "No subscriptions yet"}
+                {health === "paused" && !paused
+                  ? "No paused feeds"
+                  : health === "failed" && !broken
+                    ? "No unavailable feeds"
+                    : query
+                      ? "No matching feeds"
+                      : "No subscriptions yet"}
               </p>
             )}
             {matches.map((f) => (
@@ -275,10 +343,14 @@ export default function Manage({
                 <SourceIcon feed={f} />
                 <span className="health-summary">
                   <span className="truncate">{f.title}</span>
-                  {f.error && (
-                    <span className="health-error">
-                      <TriangleAlert aria-label="Unavailable" /> {f.error}
-                    </span>
+                  {f.paused ? (
+                    <span className="health-activity">Paused</span>
+                  ) : (
+                    f.error && (
+                      <span className="health-error">
+                        <TriangleAlert aria-label="Unavailable" /> {f.error}
+                      </span>
+                    )
                   )}
                   {activity(f)}
                   <span>{lastSuccess(f)}</span>
@@ -312,9 +384,27 @@ export default function Manage({
         </div>
       ) : (
         <form onSubmit={save} key={edit?.id || "add"}>
+          {!edit && (
+            <button
+              type="button"
+              className="discover-link"
+              disabled={busy}
+              onClick={() =>
+                void submit(async () =>
+                  setSuggestions(await api<Suggestion[]>("discover")),
+                )
+              }
+            >
+              <Compass />
+              Discover feeds <ChevronRight />
+            </button>
+          )}
           {status && (
             <div className="health-detail" role="status">
               <div>
+                {!!status.paused && (
+                  <small>Paused. Articles and bookmarks are kept.</small>
+                )}
                 {status.error && (
                   <span className="health-error">
                     <TriangleAlert aria-label="Unavailable" /> {status.error}
@@ -333,7 +423,24 @@ export default function Manage({
                   </small>
                 )}
               </div>
-              {status.error && (
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() =>
+                  void submit(async () => {
+                    await api("subscriptions/bulk", "POST", {
+                      ids: [status.id],
+                      action: status.paused ? "resume" : "pause",
+                    });
+                    reload();
+                    notify(status.paused ? "Feed resumed" : "Feed paused");
+                  })
+                }
+              >
+                {status.paused ? "Resume" : "Pause"}
+              </button>
+              {!status.paused && status.error && (
                 <button
                   type="button"
                   className="button"

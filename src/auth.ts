@@ -73,16 +73,14 @@ export function auth(
         throw err;
       }));
   }
-  function authenticated(c: Context) {
+  function sessionExpiry(c: Context) {
     const token = getCookie(c, session);
-    return (
-      !!token &&
-      !!lib.db
-        .query(
-          "SELECT 1 FROM sessions WHERE hash=? AND identity=? AND expires>?",
-        )
-        .get(digest(token), email, Date.now())
-    );
+    if (!token) return;
+    return lib.db
+      .query<{ expires: number }, [string, string, number]>(
+        "SELECT expires FROM sessions WHERE hash=? AND identity=? AND expires>?",
+      )
+      .get(digest(token), email, Date.now())?.expires;
   }
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "private, no-store");
@@ -94,11 +92,12 @@ export function auth(
       return c.json({ error: "Invalid origin" }, 403);
     await next();
   });
-  app.get("/api/me", (c) =>
-    c.json(
-      authenticated(c) ? { email, name: env.DISPLAY_NAME } : { email: null },
-    ),
-  );
+  app.get("/api/me", (c) => {
+    const expires = sessionExpiry(c);
+    return c.json(
+      expires ? { email, name: env.DISPLAY_NAME, expires } : { email: null },
+    );
+  });
   app.post("/auth/google", async (c) => {
     if (!id || !secret) return c.redirect("/?login=setup", 303);
     const now = Date.now();
@@ -159,7 +158,7 @@ export function auth(
     }
   });
   app.use("/api/*", async (c, next) => {
-    if (!authenticated(c)) return c.json({ error: "Sign in required" }, 401);
+    if (!sessionExpiry(c)) return c.json({ error: "Sign in required" }, 401);
     await next();
   });
   app.post("/api/logout", (c) => {

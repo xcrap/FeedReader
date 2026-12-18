@@ -1,10 +1,11 @@
-import { LayoutGrid, List, Rows3 } from "lucide-react";
+import { LayoutGrid, List, Rows3, PanelsTopLeft } from "lucide-react";
 import { Modal, IconButton } from "./common";
 import type { Preferences } from "./timeline";
 
 const choices = [
   ["list", "List", List],
   ["grid", "Grid", LayoutGrid],
+  ["masonry", "Masonry", PanelsTopLeft],
   ["compact", "Compact", Rows3],
 ] as const;
 export function Layout({
@@ -44,8 +45,8 @@ export function FolderPreferences({
   return (
     <Modal title="Folder preferences" className="preferences" onClose={close}>
       <p>
-        These settings apply to <strong>{folder}</strong> and its feeds in this
-        browser.
+        These settings apply to <strong>{folder}</strong> and its feeds across
+        your devices.
       </p>
       <div className="preference">
         Layout

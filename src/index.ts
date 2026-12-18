@@ -17,7 +17,9 @@ function refresh() {
   const due = lib
     .feeds()
     .filter(
-      (f) => Date.now() - f.checked > (f.error ? 12 * 3600 : 15 * 60) * 1000,
+      (f) =>
+        !f.paused &&
+        Date.now() - f.checked > (f.error ? 12 * 3600 : 15 * 60) * 1000,
     );
   if (due.length) void run(due.map((f) => f.id));
   else void warm().catch(() => console.warn("Image preparation interrupted"));

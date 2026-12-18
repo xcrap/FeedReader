@@ -6,6 +6,9 @@ import { exportOpml, fetchFeed, outlines } from "./parse";
 import { feedFailure, synchronizer } from "./sync";
 import { feedAddress, feedPreviews } from "./health";
 import { mediaStore } from "./media";
+import { readingRoutes } from "./reading";
+import { subscriptionRoutes } from "./subscriptions";
+import { collectionRoutes } from "./collections";
 
 const text = (x: unknown, max = 80) =>
   typeof x === "string" ? x.trim().slice(0, max) : "";
@@ -49,6 +52,9 @@ export function reader(
   });
   app.use("*", bodyLimit({ maxSize: 2_000_000 }));
   app.route("/", auth(lib, env, transport));
+  app.route("/", readingRoutes(lib, media));
+  app.route("/", subscriptionRoutes(lib, run, loadFeed));
+  app.route("/", collectionRoutes(lib));
   app.get("/api/library", (c) =>
     c.json({
       feeds: lib.feeds(),
@@ -80,7 +86,9 @@ export function reader(
   app.get("/api/images/:id/:key", (c) => {
     const { id, key } = c.req.param();
     if (!/^[0-9a-z]{1,13}$/.test(key)) return c.notFound();
-    const url = media.article(Number(id))?.sources.get(key);
+    const url =
+      media.article(Number(id))?.sources.get(key) ??
+      media.article(Number(id), true)?.sources.get(key);
     return url ? media.cached(url) : c.notFound();
   });
   app.get("/api/icons/:id", (c) => {
@@ -168,12 +176,14 @@ export function reader(
     const { id } = input;
     if (id !== undefined && (!Number.isSafeInteger(id) || !lib.feed(id)))
       return c.json({ error: "Feed not found." }, 404);
+    if (id !== undefined && lib.feed(id)?.paused)
+      return c.json({ error: "Resume this feed first." }, 409);
     const ids =
       id !== undefined
         ? [id]
         : lib
             .feeds()
-            .filter((f) => f.error)
+            .filter((f) => !f.paused && f.error)
             .map((f) => f.id);
     if (ids.length) void run(ids);
     return c.json({ count: ids.length });

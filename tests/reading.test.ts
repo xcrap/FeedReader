@@ -1,0 +1,213 @@
+import { expect, test } from "bun:test";
+import { openLibrary } from "../src/db";
+import { reader } from "../src/app";
+import { parseFeed } from "../src/parse";
+import { mediaStore } from "../src/media";
+import { readingRoutes } from "../src/reading";
+import { digest } from "../src/auth";
+import { previousSettings } from "../web/sync";
+
+const email = "reader@example.org",
+  origin = "https://reader.example.org";
+const news = {
+  site: "https://example.org/",
+  url: "https://example.org/feed",
+  title: "Studio",
+  folder: "Design",
+};
+function library() {
+  const lib = openLibrary(":memory:");
+  const [feed] = lib.subscribe([news]);
+  const entry = parseFeed(
+    '<rss><channel><item><title>Winter light</title><link>https://example.org/1</link><description><![CDATA[<img src="https://example.org/1.jpg"><p>Short description.</p>]]></description></item></channel></rss>',
+    news.url,
+  );
+  lib.saveFeed(feed, entry);
+  const [article] = lib.articles();
+  const { app } = reader(lib, {
+    AUTH_PUBLIC_URL: origin,
+    ALLOWED_EMAIL: email,
+  });
+  const expires = Date.now() + 60000;
+  lib.db
+    .query("INSERT INTO sessions VALUES (?,?,?)")
+    .run(digest("example"), expires, email);
+  const headers = { cookie: "__Host-folio-session=example", origin };
+  const request = (path: string, method = "GET", input?: unknown) =>
+    app.request("/api/" + path, {
+      method,
+      headers,
+      body: JSON.stringify(input),
+    });
+  return { lib, app, request, article, feed, expires };
+}
+
+test("all private reading routes require a live session and mutations require the correct origin", async () => {
+  const { app, request, lib, expires } = library();
+  for (const path of [
+    "reading",
+    "boards",
+    "articles/1/full",
+    "clips/1/photo",
+    "collections",
+    "discover",
+  ]) {
+    expect((await app.request("/api/" + path)).status).toBe(401);
+  }
+  expect(await (await request("me")).json()).toMatchObject({ email, expires });
+  expect(
+    (
+      await app.request("/api/reading", {
+        method: "PUT",
+        headers: {
+          cookie: "__Host-folio-session=example",
+          origin: "https://other.example.org",
+        },
+      })
+    ).status,
+  ).toBe(403);
+  lib.db.exec("UPDATE sessions SET expires=0");
+  expect((await request("boards")).status).toBe(401);
+  lib.db.close();
+});
+
+test("reader settings and paragraph sync preserve server changes during browser migration", async () => {
+  const { lib, request, article } = library();
+  const key = "folder:Design";
+  const view = 'position:["folder:Design",true,false,0]';
+  const old = new Map([
+    ["folio:" + key, '{"layout":"list"}'],
+    ["folio:" + view, '{"id":7,"top":67}'],
+    ["folio:unfinished", "{}"],
+    ["folio:folder:Broken", "{"],
+  ]);
+  const initial = previousSettings({
+    length: old.size,
+    key: (i: number) => [...old.keys()][i],
+    getItem: (k: string) => old.get(k),
+  } as Storage);
+  expect(initial).toHaveLength(2);
+  expect(
+    (await request("reading", "PUT", { key, value: { layout: "masonry" } }))
+      .status,
+  ).toBe(200);
+  expect((await request("reading/seed", "POST", initial)).status).toBe(200);
+  for (const invalid of [
+    { key: "unfinished", value: {} },
+    { key: "view", value: {} },
+    { id: article.id, paragraph: -3 },
+    { key, value: [] },
+  ])
+    expect((await request("reading", "PUT", invalid)).status).toBe(400);
+  expect(
+    (
+      await request("reading", "PUT", {
+        id: article.id,
+        paragraph: 7,
+        full: true,
+      })
+    ).status,
+  ).toBe(200);
+  const result = (await (await request("reading")).json()) as {
+    state: { key: string; value: string }[];
+    progress: unknown[];
+  };
+  expect(
+    Object.fromEntries(result.state.map((s) => [s.key, JSON.parse(s.value)])),
+  ).toEqual({ [key]: { layout: "masonry" }, [view]: { id: 7, top: 67 } });
+  expect(result.progress[0]).toMatchObject({
+    id: article.id,
+    paragraph: 7,
+    full: 1,
+  });
+  lib.db.exec("DELETE FROM feeds");
+  expect(lib.db.query("SELECT * FROM progress").all()).toHaveLength(0);
+  lib.db.close();
+});
+
+test("a photo clip and note survive feed removal and a nonempty board cannot be deleted", async () => {
+  const { lib, article, request } = library();
+  const bytes = Buffer.from("photo");
+  lib.db
+    .query("INSERT INTO media VALUES (?,?,?,?)")
+    .run(article.image, bytes, "image/webp", Date.now());
+  const clip = {
+    article: article.id,
+    board: "Landscapes",
+    quote: "Winter",
+    note: "Start here",
+    src: "/api/images/" + article.id + "?size=full",
+  };
+  for (const src of ["/api/images/88", "https://example.org/other.jpg"]) {
+    expect((await request("clips", "POST", { ...clip, src })).status).toBe(400);
+  }
+  expect((await request("clips", "POST", clip)).status).toBe(200);
+  expect((await request("boards/1", "DELETE")).status).toBe(409);
+  expect((await request("boards/1", "PATCH", { name: "Nature" })).status).toBe(
+    200,
+  );
+  lib.db.exec("DELETE FROM feeds");
+  const data = (await (await request("boards")).json()) as {
+    boards: unknown[];
+    clips: unknown[];
+  };
+  expect(data.boards).toEqual([{ id: 1, name: "Nature" }]);
+  expect(data.clips[0]).toMatchObject({
+    article: null,
+    photo: 1,
+    note: clip.note,
+    quote: clip.quote,
+    title: article.title,
+    source: news.title,
+  });
+  const image = await request("clips/1/photo");
+  expect(image.headers.get("content-type")).toBe("image/webp");
+  expect(await image.text()).toBe("photo");
+  expect((await request("clips/1", "DELETE")).status).toBe(200);
+  expect((await request("boards/1", "DELETE")).status).toBe(200);
+  expect((await request("clips/1/photo")).status).toBe(404);
+  lib.db.close();
+});
+
+test("full story extraction sanitizes publisher content, proxies photos and invalidates on URL change", async () => {
+  const { lib, article, request } = library();
+  let n = 0;
+  const api = readingRoutes(lib, mediaStore(lib), async (url) => {
+    if (n++) throw Error("Offline");
+    const html =
+      "<html><body><article><h1>Studio story</h1><p>" +
+      "Watercolours in winter light, painted early in the morning. ".repeat(9) +
+      '</p><img src="/extra.jpg" alt="Photo" width="650" height="320" onerror="bad()"><script>bad()</script></article></body></html>';
+    return { type: "text/html", url, body: Buffer.from(html) };
+  });
+  const path = "/api/articles/" + article.id + "/full";
+  const page = await api.request(path);
+  expect(page.status).toBe(200);
+  const { body } = (await page.json()) as { body: string };
+  expect(body).toContain("Watercolours");
+  expect(body).toContain("/api/images/" + article.id + "/");
+  expect(body).not.toMatch(/script|onerror|bad\(\)|extra.jpg/);
+  expect((await api.request(path)).status).toBe(200);
+  expect(n).toBe(1);
+  const filter = {
+    text: "watercolours",
+    state: "all",
+    scope: "body",
+    feed: 0,
+    folder: "",
+    since: 0,
+    until: 0,
+  };
+  expect(
+    await (await request("collections/search", "POST", filter)).json(),
+  ).toEqual({ ids: [article.id] });
+  lib.db.exec("UPDATE articles SET link='https://example.org/new'");
+  expect((await api.request(path)).status).toBe(422);
+  expect(
+    await (await request("collections/search", "POST", filter)).json(),
+  ).toEqual({ ids: [] });
+  expect(await (await request("articles/" + article.id)).text()).toContain(
+    "Short description.",
+  );
+  lib.db.close();
+});
