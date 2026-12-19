@@ -7,6 +7,7 @@ import {
   folderOf,
   folderStory,
   folderVisit,
+  isInbox,
   lastView,
   mergeLibrary,
   removedView,
@@ -315,4 +316,31 @@ test("All articles separates unread stories across folders from Archives", () =>
   expect(folderVisit("all", library)).toBe("caughtUp");
   expect(folderVisit("all", { ...library, articles: [] })).toBe("timeline");
   expect(folderVisit("today", library)).toBe("timeline");
+});
+
+test("Today separates unread and archived stories at local midnight", () => {
+  const midnight = new Date(2026, 8, 15).getTime();
+  const yesterday = { ...article(1), published: midnight - 1 };
+  const read = { ...article(2), published: midnight, seen: 1 };
+  const fresh = { ...article(3), published: midnight + 1 };
+  const paused = { ...article(4, 3), published: midnight + 2 };
+  const library = {
+    feeds: feeds.map((f) => ({ ...f, paused: Number(f.id === 3) })),
+    articles: [yesterday, read, fresh, paused],
+    busy: false,
+  };
+  const visit = () => folderVisit("today", library, undefined, midnight);
+  const today = selection([yesterday, read, fresh], byID, "today", midnight, "");
+  expect(isInbox("today")).toBeTrue();
+  expect(isInbox("all")).toBeTrue();
+  expect(isInbox("saved")).toBeFalse();
+  expect(visit()).toBe("timeline");
+  expect(visibleArticles(today, visit(), isInbox("today"), new Set())).toEqual([
+    fresh,
+  ]);
+  expect(visibleArticles(today, "archives", false, new Set())).toEqual([read]);
+  fresh.seen = 1;
+  expect(visit()).toBe("caughtUp");
+  expect(folderVisit("all", library)).toBe("timeline");
+  expect(folderVisit("today", library, undefined, midnight + 3)).toBe("timeline");
 });

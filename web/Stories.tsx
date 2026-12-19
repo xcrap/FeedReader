@@ -64,12 +64,20 @@ export function Story({
 }) {
   const [gallery, setGallery] = useState<ReturnType<typeof coverSlides>>();
   const [actions, setActions] = useState(false);
+  const hasActions = !!(onOffline || onBoard);
   const preview = () => setGallery(coverSlides(covers ?? [a], a));
   return (
     <article
       data-article-id={a.id}
       data-unread-id={a.seen ? undefined : a.id}
       className={(featured ? "feature" : "story") + (a.seen ? " seen" : "")}
+      onContextMenu={(event) => {
+        // The gallery and action dialog are portals outside the article.
+        if (!hasActions || !event.currentTarget.contains(event.target as Node))
+          return;
+        event.preventDefault();
+        setActions(true);
+      }}
     >
       {priority && (
         <Picture
@@ -118,7 +126,7 @@ export function Story({
             {a.seen ? <CircleCheck /> : <Circle />}
           </IconButton>
         )}
-        {(onOffline || onBoard) && (
+        {hasActions && (
           <IconButton
             label="Article actions"
             onClick={() => setActions(true)}

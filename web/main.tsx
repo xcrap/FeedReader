@@ -68,6 +68,7 @@ import {
   folderStory,
   folderVisit,
   hasArchives,
+  isInbox,
   lastView,
   removedView,
   nextUnreadFolder,
@@ -190,7 +191,7 @@ function Workspace({ user }: { user: User }) {
   const archivedView = hasArchives(view);
   const archiveSearch = archivedView && !!query.trim();
   const unread =
-    visit === "timeline" && (view === "all" || prefs.unread) && !archiveSearch;
+    visit === "timeline" && (isInbox(view) || prefs.unread) && !archiveSearch;
   const [editingPrefs, setEditingPrefs] = useState(false);
   const [panel, setPanel] = useState<"settings" | "add" | Feed | null>(null);
   const [notice, setNotice] = useState<{
@@ -419,6 +420,7 @@ function Workspace({ user }: { user: User }) {
     unique = new Set<number>();
   if (
     view === "today" &&
+    !inArchives &&
     !searchTerm &&
     sorted.length > numCards + 2 &&
     !reverse
@@ -528,7 +530,9 @@ function Workspace({ user }: { user: User }) {
     remember();
     if (view === target && !query) jump();
     setPassed(new Set());
-    setVisit(folderVisit(target, { ...data, articles: activeArticles }));
+    setVisit(
+      folderVisit(target, { ...data, articles: activeArticles }, undefined, midnight),
+    );
     setView(target);
     setQuery("");
     setDrawer(false);
