@@ -1,3 +1,4 @@
+import { menuPosition } from "../web/ArticleMenu";
 import { activity, Statistics } from "../web/LibraryTools";
 import { paragraphAt } from "../web/ReaderBody";
 import { expect, test } from "bun:test";
@@ -165,4 +166,20 @@ test("statistics include per-source read counts and an empty library message", (
     );
   expect(render([feed], [{ ...article, seen: 1 }])).toContain("1 read");
   expect(render([], [])).toContain("No subscriptions yet.");
+});
+
+test("article actions follow the pointer, flip at edges and align with the dots", () => {
+  const pos = (x: number, y: number) =>
+    menuPosition({ x, y }, 226, 120, 1000, 700);
+  expect(pos(35, 51)).toEqual({ left: 39, top: 55 });
+  expect(pos(980, 670)).toEqual({ left: 750, top: 546 });
+  expect(pos(980, 40)).toEqual({ left: 750, top: 44 });
+  expect(pos(25, 670)).toEqual({ left: 29, top: 546 });
+  expect(
+    menuPosition({ x: 100, y: 75 }, 226, 120, 375, 790, {
+      right: 100,
+      bottom: 75,
+      top: 44,
+    }),
+  ).toEqual({ left: 8, top: 79 });
 });

@@ -720,7 +720,7 @@ function Workspace({ user }: { user: User }) {
     lastTop.current = top;
     if (
       !autoRead ||
-      document.querySelector("dialog[open]") ||
+      document.querySelector("dialog[open],.story-actions") ||
       (!downwardGesture && performance.now() > scrollUntil.current) ||
       tools ||
       collections.editing ||
@@ -785,7 +785,7 @@ function Workspace({ user }: { user: User }) {
         collections.editing ||
         editingPrefs ||
         document.querySelector(
-          "dialog[data-closing],dialog.story-actions[open],dialog.photo-gallery[open]",
+          "dialog[data-closing],.story-actions,dialog.photo-gallery[open]",
         )
       )
         return;

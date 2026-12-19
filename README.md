@@ -10,7 +10,7 @@ Choose list, grid, five column grid or compact view. The five column grid lines 
 
 Today, All articles and folders open with unread stories by default. Select **Archives** to browse stories you have already read, then **Unread** to return. Search includes both groups. In Today, both Archives and search stay within the current day. If every story is read, the collection opens with just the **Archives** button. Finishing the last story while scrolling leaves that screen in place until you navigate away.
 
-Right click an article or select its three dots to open **Article actions**. You can save the story to a board, manage its offline copy or view its photo without opening the story.
+Right click an article to open **Article actions** beside the pointer, or select the three dots to open the menu beside that button. You can save the story to a board, manage its offline copy or view its photo without opening the story.
 
 Folio prepares smaller covers for up to 2,400 images across subscriptions, even when the browser is closed. It keeps a private image cache in SQLite and trims it to 384 MiB and 14 days during refresh. The browser also preloads covers around each folder's reading position unless data saving is enabled. Opening an article starts loading its inline photos.
 

@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { createPortal } from "react-dom";
+import { ArticleMenu, type MenuAnchor } from "./ArticleMenu";
 import {
   Bookmark,
   Check,
@@ -64,7 +64,7 @@ export function Story({
   onDuplicates?: () => void;
 }) {
   const [gallery, setGallery] = useState<ReturnType<typeof coverSlides>>();
-  const [actions, setActions] = useState(false);
+  const [actions, setActions] = useState<MenuAnchor>();
   const hasActions = !!(onOffline || onBoard);
   const preview = () => setGallery(coverSlides(covers ?? [a], a));
   return (
@@ -77,7 +77,12 @@ export function Story({
         if (!hasActions || !event.currentTarget.contains(event.target as Node))
           return;
         event.preventDefault();
-        setActions(true);
+        const { clientX: x, clientY: y } = event;
+        const trigger =
+          event.target instanceof HTMLElement
+            ? event.target.closest("button")
+            : null;
+        setActions(!x && !y && trigger ? { x, y, trigger } : { x, y });
       }}
     >
       {priority && (
@@ -130,8 +135,13 @@ export function Story({
         {hasActions && (
           <IconButton
             label="Article actions"
-            onClick={() => setActions(true)}
-            aria-haspopup="dialog"
+            onClick={(event) => {
+              const trigger = event.currentTarget;
+              const { right: x, bottom: y } = trigger.getBoundingClientRect();
+              setActions(actions ? undefined : { x, y, trigger });
+            }}
+            aria-haspopup="menu"
+            aria-expanded={!!actions}
           >
             {offline ? <CloudDownload /> : <Ellipsis />}
           </IconButton>
@@ -144,52 +154,47 @@ export function Story({
           onBoard={onBoard}
         />
       )}
-      {actions &&
-        createPortal(
-          <Modal
-            title="Article actions"
-            className="story-actions"
-            onClose={() => setActions(false)}
-          >
-            <p>{a.title}</p>
-            {onBoard && (
-              <button
-                className="button"
-                onClick={() => {
-                  setActions(false);
-                  onBoard(a);
-                }}
-              >
-                <LayoutPanelTop /> Save article to board
-              </button>
-            )}
-            {onOffline && (
-              <button
-                className="button"
-                aria-pressed={offline}
-                onClick={() => {
-                  setActions(false);
-                  onOffline(a);
-                }}
-              >
-                {offline ? <CloudOff /> : <CloudDownload />}
-                {offline ? "Remove offline copy" : "Save offline"}
-              </button>
-            )}
-            {a.image && (
-              <button
-                className="button"
-                onClick={() => {
-                  setActions(false);
-                  preview();
-                }}
-              >
-                <Expand /> View photo
-              </button>
-            )}
-          </Modal>,
-          document.body,
-        )}
+      {actions && (
+        <ArticleMenu anchor={actions} dismiss={setActions}>
+          {onBoard && (
+            <button
+              role="menuitem"
+              tabIndex={-1}
+              onClick={() => {
+                setActions(undefined);
+                onBoard(a);
+              }}
+            >
+              <LayoutPanelTop /> Save article to board
+            </button>
+          )}
+          {onOffline && (
+            <button
+              role="menuitem"
+              tabIndex={-1}
+              onClick={() => {
+                setActions(undefined);
+                onOffline(a);
+              }}
+            >
+              {offline ? <CloudOff /> : <CloudDownload />}
+              {offline ? "Remove offline copy" : "Save offline"}
+            </button>
+          )}
+          {a.image && (
+            <button
+              role="menuitem"
+              tabIndex={-1}
+              onClick={() => {
+                setActions(undefined);
+                preview();
+              }}
+            >
+              <Expand /> View photo
+            </button>
+          )}
+        </ArticleMenu>
+      )}
     </article>
   );
 }
