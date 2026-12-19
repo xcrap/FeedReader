@@ -443,3 +443,18 @@ export function nextUnreadFolder(
 export function incomingArticles(matching: Article[], pending: Set<number>) {
   return matching.filter((a) => pending.has(a.id) && !a.seen);
 }
+
+// Only defer arrivals when there's something on screen worth keeping still.
+export function showArrivals({
+  manual,
+  inArchives,
+  visible,
+  reading,
+}: {
+  manual: boolean;
+  inArchives: boolean;
+  visible: number;
+  reading: boolean;
+}) {
+  return !inArchives && !reading && (manual || visible === 0);
+}

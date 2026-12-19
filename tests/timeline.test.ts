@@ -13,6 +13,7 @@ import {
   removedView,
   nextUnreadFolder,
   incomingArticles,
+  showArrivals,
   preferences,
   savePreferences,
   selection,
@@ -365,4 +366,67 @@ test("Today separates unread and archived stories at local midnight", () => {
   expect(folderVisit("today", library, undefined, midnight + 3)).toBe(
     "timeline",
   );
+});
+
+test("Refresh fills an empty inbox, then shows later batches through the final poll", () => {
+  for (const view of ["all", "today", "folder:Art"]) {
+    const read = { ...article(1), seen: 1 };
+    let library: Snapshot = {
+      articles: [read],
+      feeds,
+      busy: false,
+      pending: new Set(),
+    };
+    let visit = folderVisit(view, library, undefined, 0);
+    expect(visit).toBe("caughtUp");
+    for (const [incoming, busy] of [
+      [[], true],
+      [[article(2)], true],
+      [[article(3), article(2)], false],
+    ] as const) {
+      library = mergeLibrary(
+        library,
+        { articles: [...incoming, read], feeds, busy },
+        false,
+      );
+      const matching = selection(library.articles, byID, view, 0, "");
+      const shown = visibleArticles(
+        matching.filter((a) => !library.pending.has(a.id)),
+        visit,
+        true,
+        new Set(),
+      );
+      const arrivals = incomingArticles(matching, library.pending);
+      if (
+        arrivals.length &&
+        showArrivals({
+          manual: true,
+          inArchives: visit === "archives",
+          visible: shown.length,
+          reading: false,
+        })
+      ) {
+        visit = "timeline";
+        library.pending.clear();
+      }
+      expect(library.pending.size).toBe(0);
+      expect(visibleArticles(matching, visit, true, new Set())).toEqual([
+        ...incoming,
+      ]);
+    }
+  }
+});
+
+test("background arrivals fill an empty list and respect reading and explicit Archives", () => {
+  const empty = {
+    manual: false,
+    inArchives: false,
+    visible: 0,
+    reading: false,
+  };
+  expect(showArrivals(empty)).toBeTrue();
+  expect(showArrivals({ ...empty, visible: 4 })).toBeFalse();
+  expect(showArrivals({ ...empty, visible: 4, manual: true })).toBeTrue();
+  expect(showArrivals({ ...empty, inArchives: true })).toBeFalse();
+  expect(showArrivals({ ...empty, reading: true })).toBeFalse();
 });

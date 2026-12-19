@@ -75,6 +75,7 @@ import {
   removedView,
   nextUnreadFolder,
   incomingArticles,
+  showArrivals,
   mergeLibrary,
   preferences,
   savePreferences,
@@ -265,6 +266,8 @@ function Workspace({ user }: { user: User }) {
     }),
   );
   const loading = useRef(false);
+  const startingRefresh = useRef(false);
+  const [manualRefresh, setManualRefresh] = useState(false);
   const [preload] = useState(imageQueue);
   const downloadRevision = useRef(0);
   useEffect(() => {
@@ -276,7 +279,7 @@ function Workspace({ user }: { user: User }) {
       });
   }, [data.feeds, preload]);
   async function load(target?: string, polling = false) {
-    if (polling && loading.current) return;
+    if (polling && (loading.current || startingRefresh.current)) return;
     const current = ++version.current;
     await writes.done();
     if (current !== version.current) return;
@@ -618,6 +621,28 @@ function Workspace({ user }: { user: User }) {
     setData((prev) => ({ ...prev, pending: new Set() }));
     setSlide(0);
   }
+  // The refresh request starts a job. New rows may arrive in any poll,
+  // including the last one, after the server has already cleared busy.
+  useLayoutEffect(() => {
+    if (manualRefresh && !data.busy) setManualRefresh(false);
+    if (
+      arrivals.length &&
+      showArrivals({
+        manual: manualRefresh,
+        inArchives,
+        visible: sorted.length,
+        reading: !!reading,
+      })
+    )
+      reveal();
+  }, [
+    arrivals.length,
+    manualRefresh,
+    data.busy,
+    inArchives,
+    sorted.length,
+    reading,
+  ]);
   function changePrefs(update: Partial<Preferences>) {
     remember();
     const next = { ...prefs, ...update };
@@ -625,6 +650,7 @@ function Workspace({ user }: { user: User }) {
     setPrefs(next);
   }
   function goto(target: string) {
+    setManualRefresh(false);
     remember();
     if (view === target && !query) jump();
     manualUnread.current.clear();
@@ -701,6 +727,9 @@ function Workspace({ user }: { user: User }) {
     if (id) open(id, reading?.order, reading?.local);
   }
   async function refresh() {
+    ++version.current;
+    startingRefresh.current = true;
+    setManualRefresh(true);
     setData((prev) => ({ ...prev, busy: true }));
     try {
       await api("refresh", "POST");
@@ -708,6 +737,8 @@ function Workspace({ user }: { user: User }) {
     } catch {
       setData((prev) => ({ ...prev, busy: false }));
       notify("Could not refresh feeds");
+    } finally {
+      startingRefresh.current = false;
     }
   }
   // A short list or a restored last screen cannot scroll any farther.
