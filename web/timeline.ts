@@ -3,7 +3,7 @@ import { syncSetting } from "./sync";
 import type { Article, Feed, Library } from "./common";
 
 export type Preferences = {
-  layout: "list" | "grid" | "compact" | "masonry";
+  layout: "list" | "grid" | "compact" | "grid5";
   reverse: boolean;
   unread: boolean;
   autoRead: boolean;
@@ -21,14 +21,17 @@ function read<T>(key: string, fallback: T): T {
 function store(key: string, value: unknown) {
   try {
     localStorage.setItem("folio:" + key, JSON.stringify(value));
-    syncSetting(key, value);
   } catch {
     // Browsers can disable site storage. Reading should still work.
   }
+  syncSetting(key, value);
 }
 // Older versions wrote unread:false even when only the layout changed.
 // Keep the old value for individual feeds and track explicit choices from now on.
-type StoredPreferences = Partial<Preferences> & { unreadOnly?: boolean };
+type StoredPreferences = Partial<Omit<Preferences, "layout">> & {
+  layout?: Preferences["layout"] | "masonry";
+  unreadOnly?: boolean;
+};
 export function preferences(
   folder: string,
   individualFeed = false,
@@ -38,12 +41,12 @@ export function preferences(
     layout = localStorage.getItem("layout") || layout;
   } catch {}
   const prefs = folder ? read<StoredPreferences>("folder:" + folder, {}) : {};
-  const view = prefs.layout || layout;
+  // Preserve existing folder and global choices after replacing the staggered layout.
+  const stored = prefs.layout || layout;
+  const view = stored === "masonry" ? "grid5" : stored;
   return {
     layout:
-      view === "grid" || view === "compact" || view === "masonry"
-        ? view
-        : "list",
+      view === "grid" || view === "compact" || view === "grid5" ? view : "list",
     reverse: prefs.reverse === true,
     unread:
       prefs.unreadOnly ?? (individualFeed ? prefs.unread === true : !!folder),
@@ -229,10 +232,6 @@ export function restoreLimit(index: number) {
 export function visibleStory(root: HTMLElement) {
   const rows = root.getElementsByTagName("article");
   const edge = root.getBoundingClientRect().top;
-  if (root.querySelector(".stories.masonry"))
-    return Array.from(rows).find(
-      (row) => row.getBoundingClientRect().bottom > edge,
-    );
   let low = 0,
     high = rows.length;
   while (low < high) {
@@ -274,6 +273,7 @@ export function useTimeline(
   const lastTop = useRef(0);
   const restore = useRef<Position | null>(null);
   const restoringReader = useRef(false);
+  const baseline = useRef({ key: "", top: 0, slide: 0 });
   const key =
     positionKey(view, unread, reverse, midnight) +
     (visit === "timeline" ? "" : ":" + visit);
@@ -292,8 +292,18 @@ export function useTimeline(
       restore.current
     )
       return;
-    if (view !== "offline" && view !== "advanced")
-      store(key, position(page.current, slide));
+    if (view === "offline" || view === "advanced") return;
+    const top = page.current.scrollTop;
+    // A background tab leaving the page must not overwrite progress from
+    // another device when nothing has moved since restoration.
+    if (
+      baseline.current.key === key &&
+      baseline.current.top === top &&
+      baseline.current.slide === slide
+    )
+      return;
+    baseline.current = { key, top, slide };
+    store(key, position(page.current, slide));
   }
   function jump(id?: number, fromReader = false) {
     restore.current = { top: 0, id, offset: 16 };
@@ -302,7 +312,12 @@ export function useTimeline(
 
   useLayoutEffect(() => {
     if (!view) return;
-    if (view !== "offline" && view !== "advanced") store("view", view);
+    if (
+      view !== "offline" &&
+      view !== "advanced" &&
+      read<string>("view", "") !== view
+    )
+      store("view", view);
     const linked = /^#story\/(\d+)$/.exec(location.hash);
     const id = Number(linked?.[1]);
     const target: Position = query
@@ -315,6 +330,7 @@ export function useTimeline(
             : { top: 0 }));
     if (linked)
       history.replaceState(null, "", location.pathname + location.search);
+    baseline.current = { key: "", top: 0, slide: 0 };
     restore.current = target;
     setSlide(target.slide || 0);
     const index = anchorIndex(target, order);
@@ -343,11 +359,9 @@ export function useTimeline(
         rect.top < bounds.top ||
         rect.bottom > bounds.bottom
       ) {
-        const offset =
-          order[index] === target.id
-            ? Math.max(target.offset ?? 0, 1 - rect.height)
-            : 0;
-        root.scrollTop += rect.top - bounds.top - offset;
+        const offset = order[index] === target.id ? (target.offset ?? 0) : 0;
+        root.scrollTop +=
+          rect.top - bounds.top - Math.max(offset, 1 - rect.height);
       }
     } else if (!restoringReader.current) {
       root.scrollTop = target.id ? 0 : target.top;
@@ -355,6 +369,8 @@ export function useTimeline(
     restoringReader.current = false;
     restore.current = null;
     lastTop.current = root.scrollTop;
+    if (!baseline.current.key)
+      baseline.current = { key, top: root.scrollTop, slide };
   });
 
   useLayoutEffect(() => {

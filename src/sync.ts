@@ -50,7 +50,41 @@ export function feedFailure(error: unknown) {
   return "Could not reach this feed.";
 }
 
+// A feed can be paused and resumed while the same request is in flight.
+// In that case the stored URL, checked timestamp and paused flag all match
+// again. Invalidate the old request independently of those persisted fields.
+const checks = new WeakMap<Library, Map<number, symbol>>();
+export function invalidateRefresh(lib: Library, id: number) {
+  checks.get(lib)?.delete(id);
+}
+
 async function refresh(lib: Library, feed: Feed, load: typeof fetchFeed) {
+  const active = checks.get(lib) ?? new Map<number, symbol>();
+  checks.set(lib, active);
+  const token = Symbol();
+  active.set(feed.id, token);
+  const current = () => {
+    if (active.get(feed.id) !== token) return false;
+    const stored = lib.feed(feed.id);
+    return (
+      stored?.url === feed.url &&
+      stored.checked === feed.checked &&
+      !stored.paused
+    );
+  };
+  try {
+    await loadCurrent(lib, feed, load, current);
+  } finally {
+    if (active.get(feed.id) === token) active.delete(feed.id);
+  }
+}
+
+async function loadCurrent(
+  lib: Library,
+  feed: Feed,
+  load: typeof fetchFeed,
+  current: () => boolean,
+) {
   const https = (url: string) => url.replace(/^http:/, "https:");
   // Old subscriptions often move to a new endpoint advertised on the site.
   const urls = [
@@ -66,19 +100,12 @@ async function refresh(lib: Library, feed: Feed, load: typeof fetchFeed) {
     try {
       parsed = await load(url);
     } catch (error) {
-      const current = lib.feed(feed.id);
-      if (current?.url !== feed.url || current.paused) return;
+      if (!current()) return;
       if (url === feed.url) reason = feedFailure(error);
       continue;
     }
     // An edit, removal or newer refresh can finish while the request runs.
-    const current = lib.feed(feed.id);
-    if (
-      current?.url !== feed.url ||
-      current.checked !== feed.checked ||
-      current.paused
-    )
-      return;
+    if (!current()) return;
     try {
       lib.saveFeed(feed.id, parsed);
       return;

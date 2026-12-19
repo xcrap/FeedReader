@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { openLibrary } from "../src/db";
-import { outlines, parseFeed } from "../src/parse";
+import { exportOpml, outlineReport, outlines, parseFeed } from "../src/parse";
+import { renameLocalFolder } from "../web/Subscriptions";
 import { subscriptionRoutes } from "../src/subscriptions";
 import { synchronizer } from "../src/sync";
 const source = {
@@ -151,6 +152,7 @@ test("OPML preview counts duplicates and invalid addresses and keeps nested grou
    <outline xmlUrl="http://example.org/1"/><outline xmlUrl="http://example.org/rss"/><outline xmlUrl="file:///bad"/>
  </body></opml>`;
   expect(await (await post("import/preview", xml)).json()).toEqual({
+    token: expect.any(String),
     entries: [
       { title: "First", folder: "One / Journal" },
       { title: "Second", folder: "Two / Journal" },
@@ -277,4 +279,111 @@ test("folder rename rolls back the feed and filter changes if saving a position 
     filter: '{"folder":"Daily"}',
   });
   db.close();
+});
+
+test("import confirmation never re-adds duplicates removed after preview", async () => {
+  const { lib, id, runs, post } = setup();
+  const xml = exportOpml([source, { ...source, url: source.url + "/another" }]);
+  const { token, entries } = await (await post("import/preview", xml)).json();
+  expect(entries).toHaveLength(1);
+  lib.db.query("DELETE FROM feeds WHERE id=?").run(id);
+  expect(await (await post("import", { token })).json()).toEqual({ count: 1 });
+  expect(lib.feeds().some((f) => f.url === source.url)).toBeFalse();
+  expect(runs).toHaveLength(1);
+  expect((await post("import", { token })).status).toBe(409);
+  expect(runs).toHaveLength(1);
+  lib.db.close();
+});
+
+test("OPML export and inconsistent casing in other readers preserve subscription names and URLs", () => {
+  const report = outlineReport(`<OPML><BODY><OUTLINE text='Art &amp; Photo'>
+    <Outline xmlURL="https://example.org/a?view=1&amp;size=3" htmlurl="https://example.org" title="   " text='Light &amp; Shadow'/>
+    <outline type="rss" title="Broken" />
+    <outline xmlUrl="http://example.org/a?view=1&amp;size=3" />
+    </OUTLINE></BODY></OPML>`);
+  expect(report).toEqual({
+    entries: [
+      {
+        title: "Light & Shadow",
+        site: "https://example.org/",
+        folder: "Art & Photo",
+        url: "https://example.org/a?view=1&size=3",
+      },
+    ],
+    duplicates: 1,
+    invalid: 1,
+  });
+  expect(outlines(exportOpml(report.entries))).toEqual(report.entries);
+});
+
+test("import validates the same subscription limit before and after preview", async () => {
+  const { lib, runs, post } = setup();
+  const xml =
+    "<body>" +
+    '<outline xmlUrl="https://example.org/1"/>'.repeat(1001) +
+    "</body>";
+  for (const route of ["import/preview", "import"])
+    expect((await post(route, xml)).status).toBe(400);
+  expect(runs).toHaveLength(0);
+  lib.db.close();
+});
+
+for (const fails of [false, true]) {
+  test(
+    "pause and immediate resume invalidate an older " +
+      (fails ? "failure" : "response"),
+    async () => {
+      const { lib, id, bulk } = setup();
+      const before = lib.feed(id);
+      const check = Promise.withResolvers<ReturnType<typeof parseFeed>>();
+      const sync = synchronizer(lib, async () => check.promise);
+      const running = sync.start([id]);
+      await bulk("pause", [id]);
+      await bulk("resume", [id]);
+      if (fails) check.reject(new Error("HTTP 410"));
+      else check.resolve(story(item));
+      await running;
+      expect(lib.feed(id)).toEqual(before);
+      expect(lib.articles()).toHaveLength(0);
+      lib.db.close();
+    },
+  );
+}
+
+test("renaming a folder moves device preferences and reading positions and forgets obsolete keys", () => {
+  const from = 'Art "first"';
+  const to = "Art / Second";
+  const position = (name: string, reverse: boolean) =>
+    "folio:position:" + JSON.stringify(["folder:" + name, true, reverse, 0]);
+  const data = new Map([
+    ["folio:folder:" + from, '{"layout":"grid"}'],
+    ["folio:view", JSON.stringify("folder:" + from)],
+    [position(from, false), '{"id":7}'],
+    [position(from, true), '{"id":9}'],
+    [position(to, true), '{"id":1}'],
+    [position(from + " other", false), '{"id":8}'],
+    ["folio:position:[invalid]", "{}"],
+  ]);
+  const storage = {
+    get length() {
+      return data.size;
+    },
+    key: (i: number) => [...data.keys()][i] ?? null,
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, value);
+    },
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+    clear: () => data.clear(),
+  };
+  renameLocalFolder(storage, { from, to });
+  expect(data.get("folio:folder:" + to)).toBe('{"layout":"grid"}');
+  expect(data.get("folio:view")).toBe(JSON.stringify("folder:" + to));
+  expect(data.get(position(to, false))).toBe('{"id":7}');
+  expect(data.get(position(to, true))).toBe('{"id":9}');
+  expect(data.get(position(from + " other", false))).toBe('{"id":8}');
+  expect(data.has(position(from, true))).toBeFalse();
+  expect(data.has("folio:folder:" + from)).toBeFalse();
 });

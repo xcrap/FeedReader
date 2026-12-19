@@ -112,7 +112,16 @@ export function Gallery({
         }}
       >
         {failed === slide.src ? (
-          <div role="status">Photo unavailable</div>
+          <div className="reader-error" role="status">
+            Photo unavailable
+            <button
+              type="button"
+              className="button"
+              onClick={() => setFailed("")}
+            >
+              Retry
+            </button>
+          </div>
         ) : (
           <img
             key={slide.src}

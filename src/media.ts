@@ -5,10 +5,10 @@ import { photoLimit } from "./parse";
 import type { Library, Article, Feed } from "./db";
 import { pool } from "./sync";
 
-async function preview(lib: Library, a: Article) {
+async function preview(lib: Library, a: Article, fetchPage: typeof download) {
   if (!a.link) return;
   try {
-    const { body, url, type } = await download(a.link, 2_500_000);
+    const { body, url, type } = await fetchPage(a.link, 2_500_000);
     if (type !== "text/html") return;
     const $ = load(body.toString());
     const image = webUrl(
@@ -24,9 +24,10 @@ async function preview(lib: Library, a: Article) {
     ).slice(0, 450);
     lib.db
       .query(
-        "UPDATE articles SET image=?,snippet=COALESCE(NULLIF(snippet,''),?) WHERE id=? AND image=''",
+        `UPDATE articles SET image=?,snippet=COALESCE(NULLIF(snippet,''),?)
+         WHERE id=? AND link=? AND image='' AND feedId IN (SELECT id FROM feeds WHERE paused=0)`,
       )
-      .run(image, snippet, a.id);
+      .run(image, snippet, a.id, a.link);
   } catch {
     /* Metadata is optional. */
   }
@@ -67,14 +68,17 @@ function inlinePhotos(id: number, body: string, cover: string) {
 
 export function mediaStore(lib: Library, loadImage = download) {
   // A single open article can request many photos. Parse its markup once.
-  let last:
-    | {
-        id: number;
-        body: string;
-        image: string;
-        result: ReturnType<typeof inlinePhotos>;
-      }
-    | undefined;
+  // Full article image requests look up the feed first, then the extracted
+  // story. Keep one of each so alternating lookups do not reparse both.
+  const recent = new Map<
+    boolean,
+    {
+      id: number;
+      body: string;
+      image: string;
+      result: ReturnType<typeof inlinePhotos>;
+    }
+  >();
   function article(id: number, full = false) {
     if (!Number.isSafeInteger(id) || id < 1) return;
     const row = lib.db
@@ -85,10 +89,11 @@ export function mediaStore(lib: Library, loadImage = download) {
       )
       .get(id);
     if (!row) return;
+    const last = recent.get(full);
     if (last?.id === id && last.body === row.body && last.image === row.image)
       return last.result;
     const result = inlinePhotos(id, row.body, row.image);
-    last = { id, ...row, result };
+    recent.set(full, { id, ...row, result });
     return result;
   }
 
@@ -120,7 +125,7 @@ export function mediaStore(lib: Library, loadImage = download) {
       if (code !== "ENOTFOUND" && !oversized) throw error;
       const article = lib.db
         .query<{ link: string }, [string]>(
-          "SELECT link FROM articles WHERE image=? LIMIT 1",
+          "SELECT link FROM articles WHERE image=? AND link<>'' LIMIT 1",
         )
         .get(url);
       if (!article) throw error;
@@ -186,7 +191,12 @@ export function mediaStore(lib: Library, loadImage = download) {
     if (!icon && (width < 100 || height < 70)) throw new Error("Small image");
     const bytes = await file
       .rotate()
-      .resize({ width: icon ? 48 : 1200, withoutEnlargement: true })
+      .resize({
+        width: icon ? 48 : 1200,
+        height: icon ? 48 : 3200,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
       .webp({ quality: 82 })
       .toBuffer();
     return { bytes, type: "image/webp" };
@@ -221,8 +231,10 @@ export function mediaStore(lib: Library, loadImage = download) {
     return task;
   }
   function original(url: string, icon = false) {
-    return stored(url, () =>
-      icon ? resolve(url, true) : withSlot(() => resolve(url, false)),
+    // Favicons are tiny and accept different file formats. They must not
+    // replace a full article photo served at the same address.
+    return stored(icon ? "icon:" + url : url, () =>
+      withSlot(() => resolve(url, icon)),
     );
   }
   // Card images have a separate cache key. Reuse the full reader image, even
@@ -338,7 +350,7 @@ export function mediaStore(lib: Library, loadImage = download) {
         (a) => a.link && !a.image && a.published > Date.now() - 2 * 86400000,
       );
     const covers = warm();
-    await pool(recent, 3, (a) => preview(lib, a));
+    await pool(recent, 3, (a) => preview(lib, a, loadImage));
     await covers;
     if (recent.length) await warm();
   }

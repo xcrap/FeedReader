@@ -32,6 +32,7 @@
 }
 .health-filters [role="group"] {
   gap: 3px;
+  flex-wrap: wrap;
   background: #111214;
   border-radius: 9px;
   padding: 3px;
@@ -94,6 +95,7 @@
 .health-detail > div {
   display: grid;
   gap: 3px;
+  min-width: 0;
 }
 .health-preview h3 {
   font-size: 14px;
@@ -156,6 +158,9 @@
 }
 .organize-row {
   margin: 10px 0;
+}
+.organize-row:has([aria-live]) {
+  flex-wrap: wrap;
 }
 .organize-row button:not(.button) {
   color: var(--green);

@@ -176,3 +176,51 @@ test("failed covers use only matching public uploads or a smaller rendition of t
   ]);
   lib.db.close();
 });
+
+test("a late metadata response cannot overwrite a moved story or paused subscription", async () => {
+  const lib = library(1);
+  lib.db
+    .query("UPDATE articles SET image='',snippet='',published=?")
+    .run(Date.now());
+  const [moved, paused] = lib.articles();
+  const pending = Promise.withResolvers<void>();
+  let calls = 0;
+  const media = mediaStore(lib, async (url) => {
+    calls++;
+    await pending.promise;
+    return {
+      url,
+      type: "text/html",
+      body: Buffer.from(
+        '<meta property="og:image" content="/old.jpg"><meta name="description" content="Wrong story">',
+      ),
+    };
+  });
+  const task = media.prepare();
+  expect(calls).toBe(2);
+  lib.db.query("UPDATE feeds SET paused=1 WHERE id=?").run(paused.feedId);
+  lib.db
+    .query("UPDATE articles SET link='https://example.org/new' WHERE id=?")
+    .run(moved.id);
+  pending.resolve();
+  await task;
+  for (const row of lib.articles())
+    expect(row).toMatchObject({ image: "", snippet: "" });
+  lib.db.close();
+});
+
+test("an icon and article photo with the same address have independent image sizes", async () => {
+  const lib = library(1);
+  const body = await photo(450, 300);
+  const media = mediaStore(lib, async (url) => ({
+    url,
+    type: "image/webp",
+    body,
+  }));
+  const feed = lib.feeds()[0];
+  const icon = await media.icon(feed);
+  expect((await sharp(await icon.bytes()).metadata()).width).toBe(48);
+  const cover = await media.cached(new URL("/favicon.ico", feed.site).href);
+  expect((await sharp(await cover.bytes()).metadata()).width).toBe(450);
+  lib.db.close();
+});

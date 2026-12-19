@@ -234,3 +234,58 @@ test("a retry queued during a background check is not dropped", async () => {
   await new Promise<void>((resolve) => setImmediate(resolve));
   lib.db.close();
 });
+
+test("a stale edit does not move a subscription back after another device renamed its folder", async () => {
+  const { lib, id, patch } = setup(async (url) => fixture(url));
+  lib.db.exec("UPDATE feeds SET folder='Morning'");
+  expect((await patch({ original: source, title: "Updated" })).status).toBe(
+    409,
+  );
+  expect(lib.feed(id)).toMatchObject({
+    title: source.title,
+    folder: "Morning",
+  });
+  lib.db.close();
+});
+
+test("paused failures stay out of automatic and manual retries and the latest status is shown in settings", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { default: Manage } = await import("../web/Manage");
+  let calls = 0;
+  const { lib, id, request, sync } = setup(async (url) => {
+    calls++;
+    return fixture(url);
+  });
+  const selected = lib.feed(id)!;
+  lib.db.exec("UPDATE feeds SET paused=1,error='Failed'");
+  await sync.start();
+  expect((await request("/retry", { id })).status).toBe(409);
+  expect(await (await request("/retry", {})).json()).toEqual({ count: 0 });
+  expect(calls).toBe(0);
+  const empty = () => {};
+  const render = (panel: "settings" | typeof selected) =>
+    renderToStaticMarkup(
+      createElement(Manage, {
+        panel,
+        feeds: lib.feeds(),
+        articles: [],
+        syncing: false,
+        email: "reader@example.org",
+        folder: source.folder,
+        reload: empty,
+        close: empty,
+        changed: empty,
+        notify: empty,
+      }),
+    );
+  const detail = render(selected);
+  expect(detail).toContain("Resume");
+  expect(detail).not.toContain("Retry");
+  expect(detail).not.toContain("Failed");
+  const settings = render("settings");
+  expect(settings).toContain("Unavailable 0");
+  expect(settings).toContain("Paused 1");
+  expect(settings).not.toContain("Retry failed");
+  lib.db.close();
+});

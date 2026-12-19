@@ -28,6 +28,7 @@ import {
   ImportReview,
   type Suggestion,
   type ImportPlan,
+  type FolderRename,
 } from "./Subscriptions";
 
 type Panel = "add" | "settings" | Feed;
@@ -64,11 +65,11 @@ export default function Manage({
   articles: Article[];
   panel: Panel;
   close: () => void;
-  changed: (id?: number) => void;
+  changed: (id?: number, renamed?: FolderRename) => void;
   email: string;
   notify: (msg: string) => void;
   folder: string;
-  reload: () => void;
+  reload: () => Promise<void> | void;
   syncing: boolean;
 }) {
   const [page, setPage] = useState<Panel>(panel);
@@ -95,6 +96,7 @@ export default function Manage({
     setPreview(undefined);
   }
   async function submit(action: () => Promise<void>) {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -120,6 +122,7 @@ export default function Manage({
         }
         try {
           await api(path, "PATCH", {
+            original: { title: edit.title, folder: edit.folder, url: edit.url },
             title: fields.title,
             folder: fields.folder,
             ...(replacing && { url: address, preview: preview?.token }),
@@ -140,7 +143,7 @@ export default function Manage({
   function retry(id?: number) {
     void submit(async () => {
       await api("feeds/retry", "POST", { id });
-      reload();
+      await reload();
     });
   }
   function upload(file?: File) {
@@ -149,8 +152,7 @@ export default function Manage({
       if (file.size > 2_000_000)
         throw new Error("Choose an OPML file smaller than 2 MB.");
       const xml = await file.text();
-      const response = await api("import/preview", "POST", xml);
-      setPlan({ ...response, xml });
+      setPlan(await api<ImportPlan>("import/preview", "POST", xml));
     });
   }
   const controls = { feeds, busy, submit, changed, notify };
@@ -378,7 +380,11 @@ export default function Manage({
           >
             Remove feed
           </button>
-          <button className="button" onClick={() => setConfirm(false)}>
+          <button
+            className="button"
+            disabled={busy}
+            onClick={() => setConfirm(false)}
+          >
             Cancel
           </button>
         </div>
@@ -405,7 +411,7 @@ export default function Manage({
                 {!!status.paused && (
                   <small>Paused. Articles and bookmarks are kept.</small>
                 )}
-                {status.error && (
+                {!status.paused && status.error && (
                   <span className="health-error">
                     <TriangleAlert aria-label="Unavailable" /> {status.error}
                   </span>
@@ -433,7 +439,7 @@ export default function Manage({
                       ids: [status.id],
                       action: status.paused ? "resume" : "pause",
                     });
-                    reload();
+                    await reload();
                     notify(status.paused ? "Feed resumed" : "Feed paused");
                   })
                 }
@@ -468,6 +474,7 @@ export default function Manage({
             {edit ? "Feed address" : "Website or feed address"}
             <input
               name="url"
+              maxLength={4096}
               value={address}
               readOnly={busy}
               onChange={(e) => {

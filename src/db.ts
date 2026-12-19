@@ -135,7 +135,7 @@ export function openLibrary(filename = "data/library.sqlite") {
   >(`
     SELECT id FROM articles WHERE feedId=?1 AND canonical=?2
       AND (?3='' OR COALESCE(guid,'')='' OR guid=?3)
-      AND (?6=0 OR title=?4 OR guid<>'')
+      AND (?6=0 OR title=?4)
     ORDER BY title=?4 DESC,link=?5 DESC,saved DESC,opened DESC,seen DESC,id LIMIT 1
   `);
   // Only legacy rows have NULL guid. Their fragments were discarded, so
@@ -165,21 +165,21 @@ export function openLibrary(filename = "data/library.sqlite") {
       const host = new URL(f.url).hostname;
       // When several stories share a URL, only the matching title may
       // inherit a record without a GUID, regardless of the feed's order.
-      const guidsByLink = new Map<string, Set<string>>();
+      const identities = new Map<string, Set<string>>();
       const items = f.items.map((a) => {
         const guid = canonicalLink(a.guid || "");
         const canonical = canonicalLink(a.link);
-        if (guid) {
-          const guids = guidsByLink.get(canonical) ?? new Set<string>();
-          guids.add(guid);
-          guidsByLink.set(canonical, guids);
+        if (canonical) {
+          const keys = identities.get(canonical) ?? new Set<string>();
+          keys.add(guid ? "guid:" + guid : "title:" + a.title);
+          identities.set(canonical, keys);
         }
         return { a, guid, canonical };
       });
       for (const { a, guid, canonical } of items.reverse()) {
         // A replacement publisher may reuse a previous feed's local IDs.
         const guidHost = guid && !/^[a-z][a-z0-9+.-]*:/i.test(guid) ? host : "";
-        const shared = (guidsByLink.get(canonical)?.size ?? 0) > 1;
+        const shared = (identities.get(canonical)?.size ?? 0) > 1;
         const fragment = canonical.indexOf("#");
         const prior =
           (guid ? byGuid.get(id, guidHost, guid) : null) ??

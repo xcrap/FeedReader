@@ -99,6 +99,11 @@
   min-height: 41px;
   margin-top: 4px;
 }
+.collection-dialog .collection-include {
+  color: #c5c7cb;
+  min-height: 36px;
+  width: fit-content;
+}
 .collection-preview {
   min-width: 0;
   display: grid;

@@ -1,5 +1,5 @@
 import type { Article, Feed } from "./common";
-import type { SearchFilter } from "../src/collections";
+import type { Rule, SearchFilter } from "../src/collections";
 
 export const blankFilter: SearchFilter = {
   text: "",
@@ -10,6 +10,45 @@ export const blankFilter: SearchFilter = {
   since: 0,
   until: 0,
 };
+
+export function mutedIds(rules: Rule[] = []) {
+  const ids = new Set<number>();
+  for (const rule of rules) {
+    if (rule.enabled && rule.kind === "mute")
+      for (const id of rule.ids) ids.add(id);
+  }
+  return ids;
+}
+
+// Keep the full set of text matches. Read and save actions can still be in
+// the browser write queue when a search or preview starts.
+export function searchCandidates(filter: SearchFilter): SearchFilter {
+  return { ...filter, state: "all" };
+}
+
+export function matchingStories(
+  articles: Article[],
+  ids: ReadonlySet<number>,
+  state: SearchFilter["state"],
+  passed?: ReadonlySet<number>,
+) {
+  return articles.filter(
+    (a) =>
+      ids.has(a.id) &&
+      (matchesState(a, state) || (state === "unread" && passed?.has(a.id))),
+  );
+}
+
+export function activeStories(
+  articles: Article[],
+  sources: Map<number, Feed>,
+  muted?: ReadonlySet<number>,
+) {
+  return articles.filter((a) => {
+    const source = sources.get(a.feedId);
+    return source && !source.paused && !muted?.has(a.id);
+  });
+}
 
 export function matchesState(a: Article, state: SearchFilter["state"]) {
   switch (state) {
@@ -28,6 +67,21 @@ export function duplicateMap(groups: number[][]) {
   const result = new Map<number, number[]>();
   for (const group of groups) for (const id of group) result.set(id, group);
   return result;
+}
+
+export function groupStories(
+  visible: Article[],
+  groups: number[][],
+  selected?: number,
+) {
+  const byId = new Map(visible.map((a) => [a.id, a]));
+  const active = groups
+    .map((ids) => ids.filter((id) => byId.has(id)))
+    .filter((ids) => ids.length > 1);
+  const group = selected && active.find((ids) => ids.includes(selected));
+  return (group ? [group] : active).flatMap((ids) =>
+    ids.map((id) => byId.get(id)!),
+  );
 }
 
 // Editorial variety without external services. Take the strongest story
@@ -68,6 +122,36 @@ export function dailyDigest(
     }
   }
   return picks;
+}
+
+// A new story can replace a current pick or increase the score of an
+// existing duplicate. Until the reader reveals arrivals, keep both the
+// previous picks and their order. The timeline hides the pending IDs.
+export function digestTimeline(
+  articles: Article[],
+  sources: Map<number, Feed>,
+  groups: number[][],
+  now: number,
+  pending?: ReadonlySet<number>,
+) {
+  const next = dailyDigest(articles, sources, duplicateMap(groups), now);
+  if (!pending?.size) return next;
+  const waiting = new Set(
+    articles.filter((a) => pending.has(a.id) && !a.seen).map((a) => a.id),
+  );
+  if (!waiting.size) return next;
+  const existing = dailyDigest(
+    articles.filter((a) => !waiting.has(a.id)),
+    sources,
+    duplicateMap(groups.map((ids) => ids.filter((id) => !waiting.has(id)))),
+    now,
+  );
+  // Keep the new picks at their destination indices so revealing a lower
+  // ranked arrival scrolls to it instead of jumping to the first story.
+  next.forEach((article, index) => {
+    if (waiting.has(article.id)) existing.splice(index, 0, article);
+  });
+  return existing;
 }
 
 export function dateBound(value: string, end = false) {

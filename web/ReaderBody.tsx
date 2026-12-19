@@ -16,19 +16,40 @@ import {
 import { api, Spinner, useDialogClosing, type Article } from "./common";
 import { Gallery, type BoardAction, type Slide } from "./Gallery";
 import { imageUrl } from "./images";
+import { downloadBody } from "./offline";
 
-type ArticleBody = { body: string; embeddedCover: boolean };
+type ArticleBody = {
+  body: string;
+  embeddedCover: boolean;
+  offlineFull?: boolean;
+};
 export type ReadingProgress = {
   initialParagraph?: number;
   initialFull?: boolean;
   onProgress?: (id: number, paragraph: number, full?: boolean) => void;
 };
 
+// A long headline or portrait cover can fill more than a screen. Until
+// the reader actually reaches the prose, reopening should show the cover.
+export function paragraphAt(
+  blocks: readonly {
+    getBoundingClientRect(): { top: number; bottom: number };
+  }[],
+  edge: number,
+) {
+  for (let i = 0; i < blocks.length; i++) {
+    const { top, bottom } = blocks[i].getBoundingClientRect();
+    if (bottom > edge) return i === 0 && top > edge ? 0 : i + 1;
+  }
+  return 0;
+}
+
 type ReaderProps = ReadingProgress & {
   article: Article;
   onLoaded: (id: number) => void;
   onBoard?: BoardAction;
   offline?: boolean;
+  disconnected?: boolean;
   onOffline?: (article: Article, full?: boolean) => void;
 };
 
@@ -40,14 +61,19 @@ export function ReaderBody({
   onProgress,
   onBoard,
   offline,
+  disconnected,
   onOffline,
 }: ReaderProps) {
+  // Keep the text being read stable if a connection changes mid-story.
+  const [local, setLocal] = useState(!!disconnected);
   const [summary, setSummary] = useState<ArticleBody | "error" | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [complete, setComplete] = useState<ArticleBody>();
   const [wantFull, setWantFull] = useState(!!initialFull && !!a.link);
-  const full = wantFull && !!complete;
-  const loading = wantFull && !complete;
+  const full = local
+    ? !!(summary && summary !== "error" && summary.offlineFull)
+    : wantFull && !!complete;
+  const loading = !local && wantFull && !complete;
   const [failed, setFailed] = useState(false);
   const [quote, setQuote] = useState("");
   const [gallery, setGallery] = useState<{ items: Slide[]; start: number }>();
@@ -55,13 +81,16 @@ export function ReaderBody({
   const reportLoaded = useEffectEvent((id: number) => {
     if (!closing) onLoaded(id);
   });
-  const result = full ? complete : summary;
+  const result = full && !local ? complete : summary;
   const html = result && result !== "error" ? result.body : "";
   const markup = useMemo(() => ({ __html: html }), [html]);
   const content = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let active = true;
-    api<ArticleBody>("articles/" + a.id).then(
+    const request = local
+      ? downloadBody(a.id)
+      : api<ArticleBody>("articles/" + a.id);
+    request.then(
       (response) => {
         if (!active) return;
         if (typeof response?.body !== "string") {
@@ -78,7 +107,7 @@ export function ReaderBody({
     return () => {
       active = false;
     };
-  }, [a.id, attempt]);
+  }, [a.id, attempt, local]);
 
   useEffect(() => {
     if (!loading || !summary || summary === "error" || closing) return;
@@ -125,7 +154,7 @@ export function ReaderBody({
     const blocks = Array.from(node.querySelectorAll<HTMLElement>(".prose > *"));
     const mode = full ? "full" : "feed";
     let last = positions.current[mode];
-    if (previous.current !== full && !loading && !failed) {
+    if (previous.current !== full && !loading && !failed && !local) {
       previous.current = full;
       progress(last, full);
     }
@@ -156,11 +185,7 @@ export function ReaderBody({
       const end =
         scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
       const value =
-        end || scroller.scrollTop < 20
-          ? 0
-          : blocks.findIndex(
-              (block) => block.getBoundingClientRect().bottom > edge + 14,
-            ) + 1;
+        end || scroller.scrollTop < 20 ? 0 : paragraphAt(blocks, edge + 14);
       if (last !== value) {
         positions.current[mode] = last = value;
         progress(value, full);
@@ -232,6 +257,7 @@ export function ReaderBody({
           className="button"
           onClick={() => {
             setSummary(null);
+            setLocal(!!disconnected);
             setAttempt((n) => n + 1);
           }}
         >
@@ -243,7 +269,7 @@ export function ReaderBody({
   return (
     <>
       <div className="reader-actions">
-        {a.link && (
+        {a.link && !local && !disconnected && (
           <button
             className="button"
             aria-pressed={full}
@@ -324,7 +350,7 @@ export function ReaderBody({
       {onBoard && quote && (
         <button
           className="button save-quote"
-          onMouseDown={(event) => event.preventDefault()}
+          onPointerDown={(event) => event.preventDefault()}
           onClick={() => onBoard(a, undefined, quote)}
         >
           <Quote /> Save quote to board

@@ -211,3 +211,119 @@ test("full story extraction sanitizes publisher content, proxies photos and inva
   );
   lib.db.close();
 });
+
+test("late offline updates cannot rewind a newer paragraph or folder preference", async () => {
+  const { lib, request, article } = library();
+  const write = async (input: unknown) =>
+    (await request("reading", "PUT", input)).json();
+  const key = "folder:Daily";
+  const updated = Date.now() - 4000;
+  const position = { id: article.id, paragraph: 7, full: true, updated };
+  const prefs = { key, value: { layout: "masonry" }, updated };
+  for (const entry of [position, prefs])
+    expect(await write(entry)).toEqual({ ok: true, updated });
+  for (const earlier of [
+    { ...position, paragraph: 1, full: false, updated: updated - 1000 },
+    { ...prefs, value: { layout: "list" }, updated: updated - 1 },
+  ])
+    expect(await write(earlier)).toEqual({ ok: true, stale: true });
+  const data = await (await request("reading")).json();
+  expect(data.progress[0]).toMatchObject({ ...position, full: 1 });
+  expect(data.state[0]).toMatchObject({
+    ...prefs,
+    value: JSON.stringify(prefs.value),
+  });
+  const before = Date.now();
+  const capped = await write({ ...position, updated: before + 60_000 });
+  expect(capped.updated).toBeGreaterThanOrEqual(before);
+  expect(capped.updated).toBeLessThanOrEqual(Date.now());
+  for (const bad of ["today", -1, 1.5, null])
+    expect(
+      (await request("reading", "PUT", { ...position, updated: bad })).status,
+    ).toBe(400);
+  lib.db.close();
+});
+
+test("older unfinished stories still resume after hundreds of other stories have been completed", async () => {
+  const { lib, feed, article, request } = library();
+  lib.saveFeed(
+    feed,
+    parseFeed(
+      "<rss><channel>" +
+        Array.from(
+          { length: 225 },
+          (_, i) =>
+            `<item><title>Story ${i}</title><link>/more/${i}</link></item>`,
+        ).join("") +
+        "</channel></rss>",
+      news.url,
+    ),
+  );
+  lib.db.query("INSERT INTO progress VALUES(?,?,?,?)").run(article.id, 6, 1, 1);
+  lib.db
+    .query(
+      "INSERT INTO progress SELECT id,0,0,id+100 FROM articles WHERE id<>?",
+    )
+    .run(article.id);
+  const { progress } = await (await request("reading")).json();
+  expect(progress).toHaveLength(101);
+  expect(progress.at(-1)).toMatchObject({
+    id: article.id,
+    paragraph: 6,
+    full: 1,
+  });
+  lib.db.close();
+});
+
+test("concurrent extraction shares the publisher request and does not apply a late response to a changed link", async () => {
+  const { lib, article } = library();
+  const waiting = Promise.withResolvers<void>();
+  let count = 0;
+  const api = readingRoutes(lib, mediaStore(lib), async (url) => {
+    count++;
+    await waiting.promise;
+    return {
+      url,
+      type: "text/html",
+      body: Buffer.from(
+        "<html><body><article><p>" +
+          "Winter skies over the northern sea change from blue to grey each morning. ".repeat(
+            10,
+          ) +
+          "</p></article></body></html>",
+      ),
+    };
+  });
+  const path = "/api/articles/" + article.id + "/full";
+  const requests = [api.request(path), api.request(path)];
+  expect(count).toBe(1);
+  lib.db.exec("UPDATE articles SET link='https://example.org/new'");
+  waiting.resolve();
+  const responses = await Promise.all(requests);
+  expect(responses.map((r) => r.status)).toEqual([422, 422]);
+  expect(lib.db.query("SELECT * FROM full_stories").all()).toHaveLength(0);
+  expect((await api.request(path)).status).toBe(200);
+  expect(count).toBe(2);
+  lib.db.close();
+});
+
+test("a cover changed during preview never pins the wrong photo to a moodboard", async () => {
+  const { lib, article, request } = library();
+  const src =
+    "/api/images/" +
+    article.id +
+    "?size=full&v=" +
+    Bun.hash(article.image).toString(36);
+  lib.db.exec("UPDATE articles SET image='https://example.org/new.jpg'");
+  const result = await request("clips", "POST", {
+    board: "Art",
+    article: article.id,
+    src,
+  });
+  expect(result.status).toBe(409);
+  expect(await (await request("boards")).json()).toEqual({
+    boards: [],
+    clips: [],
+  });
+  lib.db.close();
+});

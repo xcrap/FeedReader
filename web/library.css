@@ -7,6 +7,8 @@
 .board-form,
 .board-form label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 12px;
 }
 .board-form label {
@@ -75,6 +77,7 @@
 }
 .board-tools form {
   flex-wrap: nowrap;
+  max-width: 100%;
 }
 .clip-grid {
   columns: 240px;

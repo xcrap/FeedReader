@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
-import { localChanges, syncChanges, offlineActions } from "../web/offline";
-import type { Article } from "../web/common";
+import {
+  downloadBody,
+  localLibrary,
+  localChanges,
+  syncChanges,
+  offlineActions,
+} from "../web/offline";
+import type { Article, Feed } from "../web/common";
 
 test("offline actions survive a failed reconnect and a concurrent poll does not double send", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -47,5 +53,74 @@ test("offline actions survive a failed reconnect and a concurrent poll does not 
     globalThis.fetch = real;
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("the downloaded version retains its title and cover and uses current read state", () => {
+  const copy = {
+    id: 1,
+    feedId: 3,
+    title: "Saved",
+    published: 1,
+    imageVersion: "old",
+    seen: 0,
+    saved: 0,
+    opened: 0,
+  } as Article;
+  const other = { ...copy, id: 2, published: 2 };
+  const updated = {
+    ...copy,
+    title: "New",
+    imageVersion: "new",
+    seen: 1,
+    saved: 90,
+    opened: 55,
+  };
+  const feed = { id: 3 } as Feed;
+  const rows = localLibrary(
+    new Map([
+      [1, { article: copy, feed }],
+      [2, { article: other, feed }],
+    ]),
+    [updated],
+  );
+  expect(rows).toEqual([other, { ...copy, seen: 1, saved: 90, opened: 55 }]);
+  expect(copy.seen).toBe(0);
+});
+
+test("downloads honor expiry, local removal and the previously saved article version", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  const records = new Map<string, unknown>([
+    ["/.folio/account", { expires: Date.now() + 10000 }],
+    ["/.folio/article/1", {}],
+    ["/api/articles/1", { body: "Full text", embeddedCover: false }],
+    ["/api/articles/1/full", {}],
+  ]);
+  const cache = {
+    match: async (name: string) =>
+      records.has(name) ? Response.json(records.get(name)) : undefined,
+  };
+  try {
+    Object.defineProperty(globalThis, "caches", {
+      value: { open: async () => cache },
+      configurable: true,
+    });
+    expect(await downloadBody(1)).toMatchObject({
+      body: "Full text",
+      offlineFull: true,
+    });
+    records.set("/api/articles/1", { body: "Summary", offlineFull: false });
+    expect(await downloadBody(1)).toMatchObject({
+      body: "Summary",
+      offlineFull: false,
+    });
+    records.delete("/.folio/article/1");
+    await expect(downloadBody(1)).rejects.toThrow("unavailable");
+    records.set("/.folio/article/1", {});
+    records.set("/.folio/account", { expires: Date.now() - 1 });
+    await expect(downloadBody(1)).rejects.toThrow("unavailable");
+  } finally {
+    if (original) Object.defineProperty(globalThis, "caches", original);
+    else Reflect.deleteProperty(globalThis, "caches");
   }
 });

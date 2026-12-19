@@ -166,19 +166,21 @@ export function time(ms: number) {
   });
 }
 export function SourceIcon({ feed }: { feed: Feed }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<number>();
   return (
     <span
       className="source-icon"
       style={{ "--hue": (feed.id * 67) % 360 } as React.CSSProperties}
     >
-      {failed ? (
+      {failed === feed.id ? (
         feed.title[0]
       ) : (
         <img
           src={"/api/icons/" + feed.id}
           alt=""
-          onError={() => setFailed(true)}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed(feed.id)}
         />
       )}
     </span>

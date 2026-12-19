@@ -1,11 +1,11 @@
-import { LayoutGrid, List, Rows3, PanelsTopLeft } from "lucide-react";
+import { LayoutGrid, List, Rows3, Grid3x3 } from "lucide-react";
 import { Modal, IconButton } from "./common";
 import type { Preferences } from "./timeline";
 
 const choices = [
   ["list", "List", List],
   ["grid", "Grid", LayoutGrid],
-  ["masonry", "Masonry", PanelsTopLeft],
+  ["grid5", "5 column grid", Grid3x3],
   ["compact", "Compact", Rows3],
 ] as const;
 export function Layout({

@@ -6,7 +6,7 @@ Folio is a personal RSS and Atom reader built with Bun, TypeScript, React and SQ
 
 Today shows unread articles published since midnight in your browser's time zone. Highlights picks a recent unread story with a photo from each of several sources. Use the arrows to cycle through them. All articles collects unread stories across active feeds, including older posts.
 
-Choose list, grid, compact or masonry view. Masonry keeps the original proportions of photos. Select an image to browse the gallery with the arrow keys or a swipe. Select the headline to open the story. More articles appear automatically as you approach the end. On your next visit, Folio reopens the last collection at the same article. Click the current folder again to jump to the beginning.
+Choose list, grid, five column grid or compact view. The five column grid lines up photo covers and starts each row at the left. It uses fewer columns on smaller screens. Select an image to browse the gallery with the arrow keys or a swipe. Select the headline to open the story. More articles appear automatically as you approach the end. On your next visit, Folio reopens the last collection at the same article. Click the current folder again to jump to the beginning.
 
 Today, All articles and folders open with unread stories by default. Select **Archives** to browse stories you have already read, then **Unread** to return. Search includes both groups. In Today, both Archives and search stay within the current day. If every story is read, the collection opens with just the **Archives** button. Finishing the last story while scrolling leaves that screen in place until you navigate away.
 
@@ -27,14 +27,14 @@ Click the number beside a folder or an individual feed to mark its unread storie
 ## Library tools
 
 1. **Daily digest** picks up to 12 stories from the last 24 hours. It favors fresh articles, varies folders and publications, and includes only one story from each duplicate group.
-2. **Advanced search** lets you save a smart folder or mute keywords. A comma separates alternative phrases. Preview the matches before saving. Muting hides matches from normal views and counts. Use **Manage** to see muted articles, edit rules or turn them off. Read status stays intact.
+2. **Advanced search** lets you save a smart folder or mute keywords. A comma separates alternative phrases. Preview the matches before saving. Muting hides matches from normal views and counts. Select **Include muted articles** to search hidden stories, or use **Manage** to see them, edit rules or turn them off. Read status stays intact.
 3. **Duplicate groups** in **Manage** shows coverage from different sources that share a link or a long matching headline. The sources button on a story opens its group. Each article retains its own bookmark and read status.
 4. **Moodboards** collect articles, gallery photos and quotes. Select text in the reader to save a quote. Give the board a name and add an optional note. A clip keeps its title, link, quote, note and any photo you explicitly clipped if you later remove the feed.
 5. **Reading statistics** counts opened, saved and read stories in the current library. Read includes scrolling and bulk actions. Select a publication to see its articles.
 
 ## Offline reading
 
-Choose **Save offline** from article actions or the reader. To download the extracted text, open **Full article** first. The **Offline** view lists copies on this device. Unavailable images may be missing. Bookmarks and read status sync when the connection returns.
+Choose **Save offline** from article actions or the reader. To download the extracted text, open **Full article** first. The **Offline** view opens the version saved on this device, even while connected. Unavailable images may be missing. Bookmarks, read status and your place in the article sync when the connection returns.
 
 Offline reading requires HTTPS or localhost, service workers and available browser storage. Only download on a trusted device. The browser stores selected stories and photos locally. Access follows the current session expiry. Sign out clears these downloads. Removing a local copy leaves the online article intact.
 

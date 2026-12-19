@@ -242,3 +242,47 @@ test("legacy data and the ID sequence survive migration, refresh and reopening",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("multiple titles sharing a permalink without identifiers keep separate reading history", () => {
+  const lib = openLibrary(":memory:");
+  const [id] = lib.subscribe([feed]);
+  const post = (name: string) =>
+    `<item><title>${name}</title><link>/shared</link></item>`;
+  lib.saveFeed(id, rss(post("A")));
+  lib.db.exec("UPDATE articles SET seen=1, saved=11, opened=12");
+  const original = lib.articles()[0]!;
+  for (const names of [
+    ["A", "B"],
+    ["B", "A"],
+  ]) {
+    lib.saveFeed(id, rss(names.map(post).join("")));
+    expect(lib.articles()).toHaveLength(2);
+    expect(lib.articles().find((a) => a.title === "A")).toEqual(original);
+    expect(lib.articles().find((a) => a.title === "B")).toMatchObject({
+      seen: 0,
+      opened: 0,
+      saved: 0,
+    });
+  }
+  lib.db.close();
+});
+
+test("prefixed Atom entries resolve links and images against their nearest XML base", () => {
+  const parsed = parseFeed(
+    `
+    <a:feed xmlns:a="http://www.w3.org/2005/Atom" xml:base="https://example.org/news/">
+      <a:title>News</a:title>
+      <a:entry xml:base="today/">
+        <a:id>urn:one</a:id><a:link href="one#top"/><a:title>First</a:title>
+        <a:content type="html" xml:base="../photos/"><![CDATA[<img src="coast.jpg">]]></a:content>
+      </a:entry>
+    </a:feed>`,
+    feed.url,
+  );
+  expect(parsed.items[0]).toMatchObject({
+    title: "First",
+    guid: "urn:one",
+    link: "https://example.org/news/today/one#top",
+    image: "https://example.org/news/photos/coast.jpg",
+  });
+});

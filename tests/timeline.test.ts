@@ -180,8 +180,17 @@ test("folder preferences persist separately, apply to child feeds and recover fr
     storage.set("folio:view", JSON.stringify("smart:5"));
     expect(lastView(feeds, [5])).toBe("smart:5");
     expect(lastView(feeds, [6])).toBe("today");
-    savePreferences("Art", { ...prefs, layout: "masonry" });
-    expect(preferences("Art").layout).toBe("masonry");
+    storage.set(
+      "folio:folder:Art",
+      JSON.stringify({ ...prefs, layout: "masonry" }),
+    );
+    expect(preferences("Art").layout).toBe("grid5");
+    savePreferences("Art", { ...prefs, layout: "grid5" });
+    expect(preferences("Art").layout).toBe("grid5");
+    expect(covers().slice(0, 2)).toEqual([
+      imageUrl(items[17]!, "card"),
+      imageUrl(items[20]!, "card"),
+    ]);
     storage.set("folio:folder:Art", "invalid");
     expect(preferences("Art").autoRead).toBe(true);
   } finally {
@@ -303,15 +312,20 @@ test("All articles separates unread stories across folders from Archives", () =>
   const matching = selection(items, byID, "all", 0, "");
   const visit = folderVisit("all", library);
   expect(visit).toBe("timeline");
-  expect(visibleArticles(matching, visit, true, new Set()).map((a) => a.id))
-    .toEqual([2, 3]);
-  expect(visibleArticles(matching, "archives", false, new Set()).map((a) => a.id))
-    .toEqual([1]);
+  expect(
+    visibleArticles(matching, visit, true, new Set()).map((a) => a.id),
+  ).toEqual([2, 3]);
+  expect(
+    visibleArticles(matching, "archives", false, new Set()).map((a) => a.id),
+  ).toEqual([1]);
   items[2]!.seen = 1;
   expect(folderVisit("all", library)).toBe("timeline");
-  expect(folderVisit("all", {
-    ...library, feeds: feeds.map((f) => ({ ...f, paused: Number(f.id === 3) })),
-  })).toBe("caughtUp");
+  expect(
+    folderVisit("all", {
+      ...library,
+      feeds: feeds.map((f) => ({ ...f, paused: Number(f.id === 3) })),
+    }),
+  ).toBe("caughtUp");
   items[1]!.seen = 1;
   expect(folderVisit("all", library)).toBe("caughtUp");
   expect(folderVisit("all", { ...library, articles: [] })).toBe("timeline");
@@ -330,7 +344,13 @@ test("Today separates unread and archived stories at local midnight", () => {
     busy: false,
   };
   const visit = () => folderVisit("today", library, undefined, midnight);
-  const today = selection([yesterday, read, fresh], byID, "today", midnight, "");
+  const today = selection(
+    [yesterday, read, fresh],
+    byID,
+    "today",
+    midnight,
+    "",
+  );
   expect(isInbox("today")).toBeTrue();
   expect(isInbox("all")).toBeTrue();
   expect(isInbox("saved")).toBeFalse();
@@ -342,5 +362,7 @@ test("Today separates unread and archived stories at local midnight", () => {
   fresh.seen = 1;
   expect(visit()).toBe("caughtUp");
   expect(folderVisit("all", library)).toBe("timeline");
-  expect(folderVisit("today", library, undefined, midnight + 3)).toBe("timeline");
+  expect(folderVisit("today", library, undefined, midnight + 3)).toBe(
+    "timeline",
+  );
 });

@@ -7,31 +7,126 @@ export type Progress = {
   full: number;
   updated: number;
 };
+
+type Write = (
+  | { key: string; value: unknown }
+  | { id: number; paragraph: number; full: boolean }
+) & { updated: number };
+const prefix = "folio:outbox:";
+const progressKey = "folio:reading-progress";
 const pending = new Map<string, Promise<void>>();
 const changes = new Map<string, number>();
 let revision = 0;
-function send(key: string, data: object) {
-  changes.set(key, ++revision);
+function queued() {
+  const entries = new Map<string, Write>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const name = localStorage.key(i);
+      if (!name?.startsWith(prefix)) continue;
+      try {
+        const data = JSON.parse(localStorage.getItem(name) || "null");
+        if (Number.isSafeInteger(data?.updated))
+          entries.set(name.slice(prefix.length), data);
+      } catch {}
+    }
+  } catch {}
+  return entries;
+}
+export function clearReadingCache() {
+  try {
+    for (const key of queued().keys()) localStorage.removeItem(prefix + key);
+    localStorage.removeItem(progressKey);
+  } catch {}
+}
+export function forgetFolderWrites(folder: string) {
+  const view = "folder:" + folder;
+  for (const [key, data] of queued()) {
+    if (
+      key === view ||
+      key.startsWith("position:[" + JSON.stringify(view) + ",") ||
+      (key === "view" && "value" in data && data.value === view)
+    ) {
+      try {
+        localStorage.removeItem(prefix + key);
+      } catch {}
+    }
+  }
+}
+function send(key: string, data: Write, persisted = true) {
+  const serialized = JSON.stringify(data);
   const task = (pending.get(key) ?? Promise.resolve())
     .then(async () => {
-      await fetch("/api/reading", {
+      // Ignore superseded writes, including those from another tab.
+      try {
+        const latest = localStorage.getItem(prefix + key);
+        if (persisted && latest !== serialized) return;
+      } catch {}
+      const response = await fetch("/api/reading", {
         method: "PUT",
         keepalive: true,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: serialized,
       });
+      if (response.status === 401) {
+        location.reload();
+        return;
+      }
+      // Deleted articles and invalid legacy settings cannot be retried.
+      if (!response.ok && response.status !== 404 && response.status !== 400)
+        return;
+      if (localStorage.getItem(prefix + key) === serialized)
+        localStorage.removeItem(prefix + key);
     })
     .catch(() => {})
     .finally(() => {
       if (pending.get(key) === task) pending.delete(key);
     });
   pending.set(key, task);
+  return task;
+}
+function enqueue(key: string, data: Write) {
+  changes.set(key, ++revision);
+  let persisted = false;
+  try {
+    localStorage.setItem(prefix + key, JSON.stringify(data));
+    persisted = true;
+  } catch {}
+  if (navigator.onLine !== false) void send(key, data, persisted);
 }
 export function syncSetting(key: string, value: unknown) {
-  if (typeof window === "undefined" || !navigator.onLine) return;
-  send(key, { key, value });
+  if (typeof window !== "undefined")
+    enqueue(key, { key, value, updated: Date.now() });
 }
-
+export function cachedProgress(): Progress[] {
+  try {
+    const rows = JSON.parse(localStorage.getItem(progressKey) ?? "[]");
+    if (Array.isArray(rows))
+      return rows.filter(
+        (p) =>
+          Number.isSafeInteger(p?.id) &&
+          Number.isSafeInteger(p?.paragraph) &&
+          Number.isSafeInteger(p?.updated),
+      );
+  } catch {}
+  return [];
+}
+function cacheProgress(rows: Progress[]) {
+  let complete = 0,
+    unfinished = 0;
+  const recent = rows.filter((row) =>
+    row.paragraph ? ++unfinished <= 200 : ++complete <= 100,
+  );
+  try {
+    localStorage.setItem(progressKey, JSON.stringify(recent));
+  } catch {}
+}
+export function saveProgress(id: number, paragraph: number, full = false) {
+  const updated = Date.now();
+  const row = { id, paragraph, full: Number(full), updated };
+  cacheProgress([row, ...cachedProgress().filter((p) => p.id !== id)]);
+  enqueue("progress:" + id, { id, paragraph, full, updated });
+  return row;
+}
 // Seed only absent server records on upgrade. Never replace settings from
 // another browser with old local values.
 export function previousSettings(storage: Storage) {
@@ -55,20 +150,30 @@ export function previousSettings(storage: Storage) {
   }
   return values;
 }
+
 let seeded = false;
+let request = 0;
 export async function fetchReading() {
+  const sequence = ++request;
+  if (navigator.onLine === false) return cachedProgress();
+  const waiting = queued();
+  // Flush before fetching so a reconnect cannot replace a local paragraph
+  // with the last position that was saved while online.
+  for (const [key, data] of waiting) {
+    await (pending.get(key) ?? send(key, data));
+    if (sequence !== request) return null;
+  }
   const start = revision;
   const { state, progress } = await api<{
     state: Setting[];
     progress: Progress[];
   }>("reading");
+  if (sequence !== request) return null;
+  const unsaved = queued();
+  const local = (key: string) =>
+    pending.has(key) || unsaved.has(key) || (changes.get(key) ?? 0) > start;
   for (const { key, value } of state) {
-    // A scroll may finish saving after the state request started.
-    if (
-      !pending.has(key) &&
-      (changes.get(key) ?? 0) <= start &&
-      /^(view$|folder:|position:\[)/.test(key)
-    ) {
+    if (!local(key) && /^(view$|folder:|position:\[)/.test(key)) {
       try {
         localStorage.setItem("folio:" + key, value);
       } catch {}
@@ -79,7 +184,7 @@ export async function fetchReading() {
     try {
       const known = new Set(state.map((item) => item.key));
       const initial = previousSettings(localStorage).filter(
-        (s) => !known.has(s.key) && !changes.has(s.key),
+        (s) => !known.has(s.key) && !changes.has(s.key) && !local(s.key),
       );
       if (initial.length)
         void api("reading/seed", "POST", initial).catch(() => {
@@ -87,8 +192,11 @@ export async function fetchReading() {
         });
     } catch {}
   }
-  return progress;
-}
-export function saveProgress(id: number, paragraph: number, full = false) {
-  send("progress:" + id, { id, paragraph, full });
+  const kept = cachedProgress().filter((row) => local("progress:" + row.id));
+  const ids = new Set(kept.map((p) => p.id));
+  const result = [...kept, ...progress.filter((row) => !ids.has(row.id))].sort(
+    (a, b) => b.updated - a.updated,
+  );
+  cacheProgress(result);
+  return result;
 }

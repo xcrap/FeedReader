@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import type { Library } from "./db";
 import { feedPreviews } from "./health";
-import { fetchFeed, outlineReport } from "./parse";
-import { feedFailure } from "./sync";
+import { fetchFeed, outlineReport, type Subscription } from "./parse";
+import { feedFailure, invalidateRefresh } from "./sync";
 
 // Match interests on this server. Only a deliberate preview requests a
 // publisher's public feed, with no search terms or reading history attached.
@@ -225,22 +225,55 @@ export function subscriptionRoutes(
       })
       .immediate();
     if ("error" in result) return c.json({ error: result.error }, 409);
+    if (action === "pause")
+      for (const feed of result.updated) invalidateRefresh(lib, feed.id);
     if (action === "resume" && result.updated.length)
       void run(result.updated.map((f) => f.id));
     return c.json({ count: result.updated.length });
   });
+  // Confirm only the addresses listed in the preview. If another device
+  // removes a duplicate while reviewing, it must not silently return.
+  const plans = new Map<string, Subscription[]>();
+  const invalidOpml = { error: "Choose an OPML file with 1 to 1000 feeds." };
+  function plan(xml: string) {
+    const report = outlineReport(xml, lib.feeds());
+    const total = report.entries.length + report.duplicates + report.invalid;
+    return total > 0 && total <= 1000 ? report : undefined;
+  }
   app.post("/api/import/preview", async (c) => {
-    const report = outlineReport(await c.req.text(), lib.feeds());
-    const total = report.entries.length + report.duplicates;
-    if (!total || total > 1000)
-      return c.json(
-        { error: "Choose an OPML file with 1 to 1000 feeds." },
-        400,
-      );
+    const report = plan(await c.req.text());
+    if (!report) return c.json(invalidOpml, 400);
+    const token = crypto.randomUUID();
+    if (plans.size >= 3) plans.delete(plans.keys().next().value!);
+    plans.set(token, report.entries);
+    setTimeout(() => plans.delete(token), 300_000).unref();
     return c.json({
+      token,
       ...report,
       entries: report.entries.map(({ title, folder }) => ({ title, folder })),
     });
+  });
+  app.post("/api/import", async (c) => {
+    const body = await c.req.text();
+    let entries;
+    if (body.trimStart().startsWith("<")) {
+      // Older clients submit OPML directly. Apply the same validation.
+      entries = plan(body)?.entries;
+      if (!entries) return c.json(invalidOpml, 400);
+    } else {
+      if (!body.trimStart().startsWith("{")) return c.json(invalidOpml, 400);
+      const token = JSON.parse(body)?.token;
+      entries = plans.get(token);
+      if (!entries)
+        return c.json(
+          { error: "This preview expired. Choose the OPML file again." },
+          409,
+        );
+      plans.delete(token);
+    }
+    const ids = lib.subscribe(entries);
+    if (ids.length) void run(ids);
+    return c.json({ count: ids.length });
   });
   app.get("/api/discover", (c) => c.json(suggestions(lib)));
   app.post("/api/discover/:id/preview", async (c) => {

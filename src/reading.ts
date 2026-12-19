@@ -78,6 +78,31 @@ export function readingRoutes(
   >(
     "SELECT a.id,a.title,a.link,a.image,f.title AS source FROM articles a JOIN feeds f ON a.feedId=f.id WHERE a.id=?",
   );
+  // A download can request the same page while the reader is opening it.
+  // Share that work, but never reuse a request for a changed permalink.
+  const pending = new Map<number, { link: string; work: Promise<void> }>();
+  async function extract(id: number, link: string) {
+    const active = pending.get(id);
+    if (active?.link === link) return active.work;
+    const work = (async () => {
+      const page = await fetchPage(link, 2_500_000);
+      if (page.type !== "text/html") throw new Error();
+      const body = extractArticle(page.body.toString(), page.url);
+      if (!body || article.get(id)?.link !== link) throw new Error();
+      db.query("INSERT OR REPLACE INTO full_stories VALUES(?,?,?,?)").run(
+        id,
+        link,
+        body,
+        Date.now(),
+      );
+    })();
+    pending.set(id, { link, work });
+    try {
+      await work;
+    } finally {
+      if (pending.get(id)?.work === work) pending.delete(id);
+    }
+  }
   app.get("/api/articles/:id/full", async (c) => {
     const id = Number(c.req.param("id"));
     const row = article.get(id);
@@ -91,16 +116,7 @@ export function readingRoutes(
           )
           .get(id, row.link, Date.now() - 86400000)
       ) {
-        const page = await fetchPage(row.link, 2_500_000);
-        if (page.type !== "text/html") throw new Error();
-        const body = extractArticle(page.body.toString(), page.url);
-        if (!body || article.get(id)?.link !== row.link) throw new Error();
-        db.query("INSERT OR REPLACE INTO full_stories VALUES(?,?,?,?)").run(
-          id,
-          row.link,
-          body,
-          Date.now(),
-        );
+        await extract(id, row.link);
       }
     } catch {
       if (!media.article(id, true))
@@ -121,8 +137,17 @@ export function readingRoutes(
       state: db
         .query("SELECT * FROM reader_state ORDER BY updated DESC LIMIT 1000")
         .all(),
+      // Completed articles remember their version, but should never displace
+      // the unfinished stories that power Continue reading.
       progress: db
-        .query("SELECT * FROM progress ORDER BY updated DESC LIMIT 200")
+        .query(
+          `
+          SELECT * FROM (SELECT * FROM progress WHERE paragraph>0 ORDER BY updated DESC,id DESC LIMIT 200)
+          UNION ALL
+          SELECT * FROM (SELECT * FROM progress WHERE paragraph=0 ORDER BY updated DESC,id DESC LIMIT 100)
+          ORDER BY updated DESC,id DESC
+        `,
+        )
         .all(),
     }),
   );
@@ -142,6 +167,14 @@ export function readingRoutes(
   });
   app.put("/api/reading", async (c) => {
     const data = await c.req.json();
+    const now = Date.now();
+    if (
+      data?.updated !== undefined &&
+      (!Number.isSafeInteger(data.updated) || data.updated < 0)
+    )
+      return c.json({ error: "Invalid update time." }, 400);
+    const updated = Math.min(now, data?.updated ?? now);
+    let changes: number;
     if (data?.id !== undefined) {
       if (
         !Number.isSafeInteger(data.id) ||
@@ -152,22 +185,34 @@ export function readingRoutes(
         return c.json({ error: "Invalid reading position." }, 400);
       if (!article.get(data.id))
         return c.json({ error: "Story unavailable." }, 404);
-      db.query("INSERT OR REPLACE INTO progress VALUES (?,?,?,?)").run(
-        data.id,
-        data.paragraph,
-        Number(data.full === true),
-        Date.now(),
-      );
+      changes = db
+        .query(
+          `
+        INSERT INTO progress(id,paragraph,full,updated) VALUES (?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET paragraph=excluded.paragraph,full=excluded.full,updated=excluded.updated
+        WHERE progress.updated<=excluded.updated
+      `,
+        )
+        .run(
+          data.id,
+          data.paragraph,
+          Number(data.full === true),
+          updated,
+        ).changes;
     } else {
       const entry = setting(data);
       if (!entry) return c.json({ error: "Invalid reader setting." }, 400);
-      db.query("INSERT OR REPLACE INTO reader_state VALUES(?,?,?)").run(
-        entry.key,
-        entry.value,
-        Date.now(),
-      );
+      changes = db
+        .query(
+          `
+        INSERT INTO reader_state(key,value,updated) VALUES(?,?,?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated=excluded.updated
+        WHERE reader_state.updated<=excluded.updated
+      `,
+        )
+        .run(entry.key, entry.value, updated).changes;
     }
-    return c.json({ ok: true });
+    return c.json(changes ? { ok: true, updated } : { ok: true, stale: true });
   });
   app.get("/api/boards", (c) =>
     c.json({
@@ -210,6 +255,13 @@ export function readingRoutes(
         /^\/api\/images\/(\d+)(?:\/([0-9a-z]{1,13}))?(?:\?[^#]*)?$/.exec(path);
       if (!match || Number(match[1]) !== row.id)
         return c.json({ error: "Choose an article photo." }, 400);
+      // A feed refresh may have replaced the cover since the gallery opened.
+      const version = new URLSearchParams(path.split("?")[1]).get("v");
+      if (!match[2] && version && version !== Bun.hash(row.image).toString(36))
+        return c.json(
+          { error: "The cover changed. Reopen this photo and try again." },
+          409,
+        );
       const url = match[2]
         ? (media.article(row.id)?.sources.get(match[2]) ??
           media.article(row.id, true)?.sources.get(match[2]))

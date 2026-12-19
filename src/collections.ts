@@ -66,7 +66,17 @@ function expression(filter: SearchFilter) {
     .map((s) => '"' + s.replaceAll('"', '""') + '"')
     .join(" OR ");
   if (filter.scope === "any") return pattern;
-  return filter.scope + " : (" + pattern + ")";
+  const fields = filter.scope === "body" ? "{body full_body}" : "title";
+  return fields + " : (" + pattern + ")";
+}
+
+// Inline emphasis can split a word. Keep it together while preserving
+// boundaries between blocks and excluding link and image attributes.
+function plainBody(markup: string) {
+  const plain = markup
+    .replace(/<\/?(?:a|strong|em|b|i|code|span)\b[^<>]*>/gi, "")
+    .replace(/<[^<>]+>/g, " ");
+  return plain.includes("&") ? load(plain, null, false).text() : plain;
 }
 
 type StoryKey = {
@@ -81,6 +91,7 @@ type StoryKey = {
 export function duplicateGroups(stories: StoryKey[]) {
   const keys = new Map<string, StoryKey>();
   const parents = new Map<number, number>();
+  const publishers = new Map<number, Set<number>>();
   function root(id: number) {
     let result = id;
     while (parents.has(result)) result = parents.get(result)!;
@@ -93,7 +104,9 @@ export function duplicateGroups(stories: StoryKey[]) {
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
     const candidates = [];
-    if (story.canonical) candidates.push("url:" + story.canonical);
+    // A publisher homepage is often used for unrelated announcements.
+    if (story.canonical && !/^https?:\/\/[^/?#]+\/?$/i.test(story.canonical))
+      candidates.push("url:" + story.canonical);
     if (title.length >= 36 && title.split(" ").length >= 5)
       candidates.push("headline:" + title);
     for (const key of candidates) {
@@ -107,16 +120,29 @@ export function duplicateGroups(stories: StoryKey[]) {
         continue;
       }
       if (prior.feedId === story.feedId) continue;
-      const a = root(prior.id),
+      let a = root(prior.id),
         b = root(story.id);
-      if (a !== b) parents.set(b, a);
+      if (a === b) continue;
+      // Even a transitive link through a second feed must not turn two
+      // stories from one publication into two distinct source badges.
+      let left = publishers.get(a) ?? new Set([prior.feedId]);
+      let right = publishers.get(b) ?? new Set([story.feedId]);
+      if (left.size < right.size) {
+        [left, right] = [right, left];
+        [a, b] = [b, a];
+      }
+      if ([...right].some((id) => left.has(id))) continue;
+      for (const id of right) left.add(id);
+      publishers.set(a, left);
+      publishers.delete(b);
+      parents.set(b, a);
     }
   }
   const groups = new Map<number, number[]>();
   for (const story of stories) {
     const id = root(story.id);
-    if (id === story.id) continue;
-    if (!groups.has(id)) groups.set(id, [id]);
+    if (!publishers.has(id)) continue;
+    if (!groups.has(id)) groups.set(id, []);
     groups.get(id)!.push(story.id);
   }
   return [...groups.values()];
@@ -132,15 +158,20 @@ export function collectionRoutes(lib: Library) {
   // enqueue changed content. Plain text indexing runs here on demand.
   db.transaction(() => {
     const indexed = db
-      .query("SELECT 1 FROM sqlite_master WHERE name='folio_search'")
+      .query(
+        "SELECT 1 FROM pragma_table_info('folio_search') WHERE name='full_body'",
+      )
       .get();
+    // The old derived index concatenated feed and extracted bodies. A
+    // phrase could match across the two versions. Reindex on first search.
+    if (!indexed) db.exec("DROP TABLE IF EXISTS folio_search");
     db.exec(`
       CREATE TABLE IF NOT EXISTS folio_rules(
         id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1, filter TEXT NOT NULL
       );
       CREATE VIRTUAL TABLE IF NOT EXISTS folio_search USING fts5(
-        title, snippet, body, tokenize='unicode61 remove_diacritics 2'
+        title, snippet, body, full_body, tokenize='unicode61 remove_diacritics 2'
       );
       CREATE TABLE IF NOT EXISTS folio_search_dirty(id INTEGER PRIMARY KEY);
       CREATE TRIGGER IF NOT EXISTS folio_search_insert AFTER INSERT ON articles BEGIN
@@ -182,26 +213,32 @@ export function collectionRoutes(lib: Library) {
     }
   })();
   const batch = db.prepare<
-    { id: number; title: string; snippet: string; body: string },
+    {
+      id: number;
+      title: string;
+      snippet: string;
+      body: string;
+      full_body: string;
+    },
     []
   >(
     full
-      ? "SELECT a.id,a.title,a.snippet,a.body||' '||COALESCE(f.body,'') AS body FROM folio_search_dirty d JOIN articles a ON a.id=d.id LEFT JOIN full_stories f ON f.id=a.id AND f.link=a.link LIMIT 100"
-      : "SELECT a.id,a.title,a.snippet,a.body FROM folio_search_dirty d JOIN articles a ON a.id=d.id LIMIT 100",
+      ? "SELECT a.id,a.title,a.snippet,a.body,COALESCE(f.body,'') AS full_body FROM folio_search_dirty d JOIN articles a ON a.id=d.id LEFT JOIN full_stories f ON f.id=a.id AND f.link=a.link LIMIT 100"
+      : "SELECT a.id,a.title,a.snippet,a.body,'' AS full_body FROM folio_search_dirty d JOIN articles a ON a.id=d.id LIMIT 100",
   );
   const put = db.prepare(
-    "INSERT OR REPLACE INTO folio_search(rowid,title,snippet,body) VALUES(?,?,?,?)",
+    "INSERT OR REPLACE INTO folio_search(rowid,title,snippet,body,full_body) VALUES(?,?,?,?,?)",
   );
   const clear = db.prepare("DELETE FROM folio_search_dirty WHERE id=?");
   const indexBatch = db.transaction(() => {
     const rows = batch.all();
     for (const a of rows) {
-      const plain = a.body.replace(/<[^<>]+>/g, " ");
       put.run(
         a.id,
         a.title,
         a.snippet,
-        plain.includes("&") ? load(plain, null, false).text() : plain,
+        plainBody(a.body),
+        plainBody(a.full_body),
       );
       clear.run(a.id);
     }
@@ -265,6 +302,9 @@ export function collectionRoutes(lib: Library) {
   );
   let duplicateCache: { key: string; groups: number[][] } | undefined;
   app.get("/api/collections", async (c) => {
+    // Indexing may yield to a request that changes the active mute rules.
+    // Never cache earlier rules against the later revision.
+    const key = revision.get()!.key;
     const saved = db
       .query<
         {
@@ -284,14 +324,18 @@ export function collectionRoutes(lib: Library) {
       const ids = row.enabled ? await matches(filter, false) : [];
       rules.push({ ...row, enabled: !!row.enabled, filter, ids });
     }
-    const key = revision.get()!.key;
     if (duplicateCache?.key !== key) {
+      const muted = new Set<number>();
+      for (const rule of rules)
+        if (rule.kind === "mute" && rule.enabled)
+          for (const id of rule.ids) muted.add(id);
       const groups = duplicateGroups(
         db
           .query<StoryKey, []>(
             "SELECT id,feedId,published,title,canonical FROM articles WHERE feedId IN (SELECT id FROM feeds WHERE paused=0) ORDER BY published DESC,id DESC",
           )
-          .all(),
+          .all()
+          .filter((a) => !muted.has(a.id)),
       );
       duplicateCache = { key, groups };
     }

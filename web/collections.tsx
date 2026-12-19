@@ -1,4 +1,5 @@
 import {
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,18 +28,23 @@ import {
 } from "./common";
 import type { Collections, Rule, SearchFilter } from "../src/collections";
 import {
+  activeStories,
   blankFilter,
-  dailyDigest,
+  digestTimeline,
   dateBound,
   duplicateMap,
+  groupStories,
   localDay,
+  matchingStories,
   matchesState,
+  mutedIds,
+  searchCandidates,
 } from "./collectionLogic";
 import "./collections.css";
 
 type Page = "search" | "smart" | "mute" | "manage";
 type Editor = { page: Page; rule?: Rule; filter?: SearchFilter };
-type Search = { filter: SearchFilter; ids: Set<number> };
+type Search = { filter: SearchFilter; ids: Set<number>; includeMuted: boolean };
 type Controller = ReturnType<typeof useCollections>;
 const empty: Collections = { rules: [], duplicates: [] };
 const labels = {
@@ -47,6 +53,15 @@ const labels = {
   mute: "Mute",
   manage: "Manage",
 };
+
+async function findCandidates(filter: SearchFilter) {
+  const { ids } = await api<{ ids: number[] }>(
+    "collections/search",
+    "POST",
+    searchCandidates(filter),
+  );
+  return new Set(ids);
+}
 
 export function useCollections(
   feeds: Feed[],
@@ -60,13 +75,27 @@ export function useCollections(
   const [search, setSearch] = useState<Search>();
   const [duplicate, setDuplicate] = useState<number>();
   const version = useRef(0);
+  // The workspace refresh timer retains its initial callback. Read the
+  // current query when refreshing and discard a superseded response.
+  const activeSearch = useRef<Search | undefined>(undefined);
+  useLayoutEffect(() => {
+    activeSearch.current = view === "advanced" ? search : undefined;
+  }, [view, search]);
   async function reload() {
     const current = ++version.current;
     try {
-      const result = await api<Collections>("collections");
+      const active = activeSearch.current;
+      const [result, ids] = await Promise.all([
+        api<Collections>("collections"),
+        active
+          ? findCandidates(active.filter).catch(() => undefined)
+          : undefined,
+      ]);
       if (current === version.current) {
         setLibrary(result);
-        setProblem(false);
+        if (active && ids)
+          setSearch((prev) => (prev === active ? { ...active, ids } : prev));
+        setProblem(!!active && !ids);
         return result;
       }
     } catch {
@@ -74,14 +103,7 @@ export function useCollections(
     }
   }
   const sources = useMemo(() => new Map(feeds.map((f) => [f.id, f])), [feeds]);
-  const muted = useMemo(() => {
-    const ids = new Set<number>();
-    for (const rule of library.rules) {
-      if (rule.enabled && rule.kind === "mute")
-        for (const id of rule.ids) ids.add(id);
-    }
-    return ids;
-  }, [library.rules]);
+  const muted = useMemo(() => mutedIds(library.rules), [library.rules]);
   const duplicates = useMemo(
     () =>
       library.duplicates
@@ -90,13 +112,15 @@ export function useCollections(
     [muted, library.duplicates],
   );
   const groups = useMemo(() => duplicateMap(duplicates), [duplicates]);
+  useLayoutEffect(() => {
+    if (duplicate && !groups.has(duplicate)) setDuplicate(undefined);
+  }, [duplicate, groups]);
   const current = library.rules.find(
     (r) => "smart:" + r.id === view && r.kind === "smart" && r.enabled,
   );
   const smart = useMemo(() => new Set(current?.ids), [current]);
-  const unreadOnly =
-    (view === "advanced" ? search?.filter.state : current?.filter.state) ===
-    "unread";
+  const status =
+    view === "advanced" ? search?.filter.state : current?.filter.state;
   const title =
     view === "digest"
       ? "Daily digest"
@@ -119,32 +143,30 @@ export function useCollections(
     visible: Article[],
     term: string,
     passed?: ReadonlySet<number>,
+    pending?: ReadonlySet<number>,
   ) {
-    const matches = (item: Article, state: SearchFilter["state"]) =>
-      matchesState(item, state) || (state === "unread" && passed?.has(item.id));
     let rows: Article[];
     if (view === "muted")
       rows = articles.filter(
         (a) => !sources.get(a.feedId)?.paused && muted.has(a.id),
       );
     else if (view === "duplicates") {
-      const byId = new Map(
-        visible
-          .filter((a) => !sources.get(a.feedId)?.paused)
-          .map((a) => [a.id, a]),
-      );
-      const clusters = duplicate ? [groups.get(duplicate) ?? []] : duplicates;
-      rows = clusters.flatMap((ids) => ids.flatMap((id) => byId.get(id) ?? []));
+      rows = groupStories(visible, duplicates, duplicate);
     } else if (view === "digest") {
-      rows = dailyDigest(visible, sources, groups, Date.now());
+      rows = digestTimeline(visible, sources, duplicates, Date.now(), pending);
     } else if (view === "advanced") {
-      rows = visible.filter(
-        (a) => search?.ids.has(a.id) && matches(a, search.filter.state),
-      );
+      rows = search
+        ? matchingStories(
+            search.includeMuted ? activeStories(articles, sources) : visible,
+            search.ids,
+            search.filter.state,
+            passed,
+          )
+        : [];
     } else if (view.startsWith("smart:")) {
-      rows = visible.filter(
-        (a) => current && smart.has(a.id) && matches(a, current.filter.state),
-      );
+      rows = current
+        ? matchingStories(visible, smart, current.filter.state, passed)
+        : [];
     } else return;
     return term
       ? rows.filter((a) =>
@@ -168,7 +190,8 @@ export function useCollections(
     search,
     setSearch,
     muted,
-    unreadOnly,
+    unreadOnly: status === "unread",
+    fixedStatus: status === "read" || status === "unread",
     title,
     select,
     show,
@@ -289,17 +312,28 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
       },
   );
   const [name, setName] = useState(rule?.name ?? "");
-  const [preview, setPreview] = useState<number[]>();
+  const [includeMuted, setIncludeMuted] = useState(
+    c.search?.includeMuted ?? false,
+  );
+  const [previewIds, setPreview] = useState<Set<number>>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState<number>();
-  const byID = useMemo(
-    () => new Map(c.articles.map((a) => [a.id, a])),
-    [c.articles],
-  );
-  const folders = [...new Set(c.feeds.map((f) => f.folder))].sort((a, b) =>
-    a.localeCompare(b),
-  );
+  const dismissed = useRef(false);
+  const preview = previewIds
+    ? matchingStories(
+        activeStories(
+          c.articles,
+          c.sources,
+          page === "smart" ? c.muted : undefined,
+        ),
+        previewIds,
+        filter.state,
+      )
+    : undefined;
+  const folders = [
+    ...new Set(c.feeds.filter((f) => !f.paused).map((f) => f.folder)),
+  ].sort((a, b) => a.localeCompare(b));
   const sources = c.feeds.filter(
     (f) => !f.paused && (!filter.folder || f.folder === filter.folder),
   );
@@ -323,14 +357,15 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
   function apply(e: FormEvent) {
     e.preventDefault();
     void submit(async () => {
+      if (page === "smart" && !name.trim())
+        throw new Error("Enter a folder name.");
+      if (page === "mute" && !filter.text.trim())
+        throw new Error("Enter keywords to mute.");
       if (!preview) {
-        const { ids } = await api<{ ids: number[] }>(
-          "collections/search",
-          "POST",
-          filter,
-        );
+        const ids = await findCandidates(filter);
+        if (dismissed.current) return;
         if (page === "search") {
-          c.setSearch({ filter, ids: new Set(ids) });
+          c.setSearch({ filter, ids, includeMuted });
           c.show("advanced");
         } else setPreview(ids);
         return;
@@ -341,8 +376,10 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
         kind: page,
         id: rule?.id,
       });
-      await c.reload();
-      if (page === "smart" && rule?.enabled !== false) c.show("smart:" + id);
+      const updated = await c.reload();
+      if (dismissed.current) return;
+      if (updated && page === "smart" && rule?.enabled !== false)
+        c.show("smart:" + id);
       else c.setEditor({ page: "manage" });
     });
   }
@@ -373,6 +410,7 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
       );
       setRemoving(undefined);
       await c.reload();
+      if (dismissed.current) return;
       if (c.view === "smart:" + item.id && (remove || item.enabled))
         c.show("all");
     });
@@ -389,7 +427,10 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
     <Modal
       title="Search & filters"
       className="collection-dialog"
-      onClose={() => c.setEditor(undefined)}
+      onClose={() => {
+        dismissed.current = true;
+        c.setEditor(undefined);
+      }}
     >
       <div
         className="collection-tabs"
@@ -410,11 +451,28 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
       {error && <p role="alert">{error}</p>}
       {page === "manage" ? (
         <div className="collection-manager">
-          <button className="nav-row" onClick={() => c.show("muted")}>
+          {c.problem && (
+            <button
+              type="button"
+              className="collection-retry"
+              onClick={() => void c.reload()}
+            >
+              Filters may be out of date. Retry
+            </button>
+          )}
+          <button
+            disabled={busy}
+            className="nav-row"
+            onClick={() => c.show("muted")}
+          >
             <VolumeX />
             Muted articles<small>{c.muted.size}</small>
           </button>
-          <button className="nav-row" onClick={() => c.inspectDuplicates()}>
+          <button
+            disabled={busy}
+            className="nav-row"
+            onClick={() => c.inspectDuplicates()}
+          >
             <Copy />
             Duplicate groups<small>{c.duplicates.length}</small>
           </button>
@@ -422,7 +480,7 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
             Muted articles keep their read status. Turn off a rule to show them
             again.
           </p>
-          {!c.library.rules.length && (
+          {!c.problem && !c.library.rules.length && (
             <p>No filters yet. Create a smart folder or mute keywords above.</p>
           )}
           {c.library.rules.map((item) => (
@@ -482,10 +540,10 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
           <fieldset disabled={busy}>
             <p>
               {page === "smart"
-                ? "Collect matching stories automatically. Original feeds stay intact."
+                ? "Collect matching stories automatically. Paused sources and muted stories stay hidden."
                 : page === "mute"
                   ? "Hide matching stories without marking them read. Preview before saving."
-                  : "Search across folders, including articles you’ve already read."}
+                  : "Search active sources across folders, including articles you’ve already read."}
             </p>
             {page !== "search" && (
               <label>
@@ -607,22 +665,27 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
                 />
               </label>
             </div>
+            {page === "search" && (c.muted.size > 0 || includeMuted) && (
+              <button
+                type="button"
+                className="unread collection-include"
+                role="switch"
+                aria-checked={includeMuted}
+                onClick={() => setIncludeMuted(!includeMuted)}
+              >
+                <span /> Include muted articles
+              </button>
+            )}
             {preview && (
               <div role="status" className="collection-preview">
                 <strong>
                   {preview.length} {preview.length === 1 ? "match" : "matches"}
                 </strong>
-                {preview.slice(0, 4).map((id) => {
-                  const a = byID.get(id);
-                  return (
-                    a && (
-                      <div key={id} className="truncate" title={a.title}>
-                        <small>{c.sources.get(a.feedId)?.title}</small>{" "}
-                        {a.title}
-                      </div>
-                    )
-                  );
-                })}
+                {preview.slice(0, 4).map((a) => (
+                  <div key={a.id} className="truncate" title={a.title}>
+                    <small>{c.sources.get(a.feedId)?.title}</small> {a.title}
+                  </div>
+                ))}
                 {preview.length > 4 && (
                   <small>Showing the four newest matches.</small>
                 )}

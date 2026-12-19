@@ -18,7 +18,7 @@ export function folderCovers({ articles, feeds }: Library) {
     group.push(article);
     groups.set(folder, group);
   }
-  const screens: Article[][] = [];
+  const screens: string[][] = [];
   for (const [folder, group] of groups) {
     const prefs = preferences(folder);
     if (prefs.layout === "compact") continue;
@@ -35,12 +35,12 @@ export function folderCovers({ articles, feeds }: Library) {
       ),
     );
     const screen = rows.slice(start, start + screenSize).filter((a) => a.image);
-    if (screen.length) screens.push(screen);
+    if (screen.length) screens.push(screen.map((a) => imageUrl(a, "card")));
   }
   const urls: string[] = [];
   for (let i = 0; i < screenSize; i++) {
     for (const screen of screens) {
-      if (screen[i]) urls.push(imageUrl(screen[i], "card"));
+      if (screen[i]) urls.push(screen[i]);
       if (urls.length === 96) return urls;
     }
   }

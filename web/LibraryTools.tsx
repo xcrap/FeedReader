@@ -332,6 +332,7 @@ export function Statistics({
 }) {
   const rows = activity(feeds, articles);
   const [quiet, setQuiet] = useState(false);
+  const visible = rows.filter((r) => !quiet || !r.opened);
   return (
     <Modal title="Reading statistics" className="statistics" onClose={close}>
       <div className="stat-totals">
@@ -363,29 +364,35 @@ export function Statistics({
           Never opened
         </button>
       </div>
-      {rows
-        .filter((r) => !quiet || !r.opened)
-        .map((r) => (
-          <button
-            className="stat-row"
-            key={r.feed.id}
-            onClick={() => {
-              close();
-              goto("feed:" + r.feed.id);
-            }}
-          >
-            <span>
-              <strong className="truncate">{r.feed.title}</strong>
-              <small>
-                {r.opened} opened · {r.saved} saved · {r.total} total
-              </small>
-              <span className="stat-track">
-                <i style={{ width: (100 * r.opened) / (r.total || 1) + "%" }} />
-              </span>
+      {!visible.length && (
+        <p role="status">
+          {rows.length
+            ? "You’ve opened stories from every feed."
+            : "No subscriptions yet."}
+        </p>
+      )}
+      {visible.map((r) => (
+        <button
+          className="stat-row"
+          key={r.feed.id}
+          onClick={() => {
+            close();
+            goto("feed:" + r.feed.id);
+          }}
+        >
+          <span>
+            <strong className="truncate">{r.feed.title}</strong>
+            <small>
+              {r.opened} opened · {r.saved} saved · {r.seen} read · {r.total}{" "}
+              total
+            </small>
+            <span className="stat-track">
+              <i style={{ width: (100 * r.opened) / (r.total || 1) + "%" }} />
             </span>
-            <ChevronRight size={16} />
-          </button>
-        ))}
+          </span>
+          <ChevronRight size={16} />
+        </button>
+      ))}
     </Modal>
   );
 }

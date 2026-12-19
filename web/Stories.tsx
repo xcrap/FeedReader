@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   Bookmark,
@@ -40,6 +40,7 @@ export type StoryProps = {
   onBoard?: BoardAction;
   onOffline?: (article: Article, full?: boolean) => void;
   offline?: boolean;
+  disconnected?: boolean;
 };
 
 export function Story({
@@ -225,6 +226,36 @@ export function Reader({
   const [failed, setFailed] = useState(false);
   const [focus, setFocus] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
+  const anchor = useRef<{ node: HTMLElement; offset: number } | undefined>(
+    undefined,
+  );
+  function toggleFocus() {
+    const root = scroll.current;
+    if (root && root.scrollTop > 0) {
+      const top = root.getBoundingClientRect().top;
+      const node = Array.from(
+        root.querySelectorAll<HTMLElement>(".prose > *"),
+      ).find((node) => node.getBoundingClientRect().bottom > top + 14);
+      if (node && node.getBoundingClientRect().top <= top + 14)
+        anchor.current = {
+          node,
+          offset: node.getBoundingClientRect().top - top,
+        };
+    }
+    setFocus((on) => !on);
+  }
+  useLayoutEffect(() => {
+    const root = scroll.current;
+    const ref = anchor.current;
+    anchor.current = undefined;
+    if (!root) return;
+    if (ref && root.contains(ref.node))
+      root.scrollTop +=
+        ref.node.getBoundingClientRect().top -
+        root.getBoundingClientRect().top -
+        ref.offset;
+    if (focus) root.focus({ preventScroll: true });
+  }, [focus, a.id]);
   useEffect(() => {
     setCopied(false);
     setFailed(false);
@@ -252,7 +283,7 @@ export function Reader({
         ?.closest("dialog")
         ?.querySelector<HTMLButtonElement>(".focus-reader")
         ?.focus({ preventScroll: true });
-      setFocus((on) => !on);
+      toggleFocus();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -275,7 +306,7 @@ export function Reader({
           label={focus ? "Exit focus mode (F)" : "Focus mode (F)"}
           className="focus-reader"
           aria-pressed={focus}
-          onClick={() => setFocus(!focus)}
+          onClick={toggleFocus}
         >
           <Focus />
         </IconButton>
@@ -314,7 +345,14 @@ export function Reader({
           </>
         )}
       </div>
-      <div key={a.id} className="reading" ref={scroll}>
+      <div
+        key={a.id}
+        className="reading"
+        ref={scroll}
+        role="region"
+        aria-label="Article text"
+        tabIndex={0}
+      >
         <div className="byline">
           <SourceIcon key={feed.id} feed={feed} />
           <span className="truncate">{sourceName(feed.title)}</span>

@@ -11,15 +11,20 @@ export type Subscription = {
 };
 
 export function outlineReport(xml: string, known: Subscription[] = []) {
-  const $ = load(xml, { xml: true });
+  const $ = load(xml, {
+    xml: { lowerCaseAttributeNames: true, lowerCaseTags: true },
+  });
   const entries: Subscription[] = [];
   const key = (url: string) => url.replace(/^http:/, "https:");
   const seen = new Set(known.map((f) => key(f.url)));
   let duplicates = 0,
     invalid = 0;
-  $("outline[xmlUrl]").each((_, el) => {
+  $("outline").each((_, el) => {
     const node = $(el);
-    const url = webUrl(node.attr("xmlUrl"));
+    const raw = node.attr("xmlurl");
+    if (raw === undefined && !/^(?:rss|atom)$/i.test(node.attr("type") || ""))
+      return;
+    const url = webUrl(raw);
     if (!url) {
       invalid++;
       return;
@@ -40,10 +45,10 @@ export function outlineReport(xml: string, known: Subscription[] = []) {
       .join(" / ");
     entries.push({
       url,
-      site: webUrl(node.attr("htmlUrl")),
+      site: webUrl(node.attr("htmlurl")),
       title: (
-        node.attr("title") ||
-        node.attr("text") ||
+        node.attr("title")?.trim() ||
+        node.attr("text")?.trim() ||
         new URL(url).hostname
       ).slice(0, 200),
       folder: (folder || "Unsorted").slice(0, 80),
@@ -212,16 +217,34 @@ function articleFields(
 
 export function parseFeed(xml: string, base: string) {
   const $ = load(xml, { xml: true });
+  // Atom can use either a default namespace or an explicit prefix.
+  const root = $.root().children().first();
+  const prefix = root[0]?.name.match(/^([^:]+):feed$/)?.[1];
+  if (
+    prefix &&
+    root.attr("xmlns:" + prefix) === "http://www.w3.org/2005/Atom"
+  ) {
+    root
+      .find("*")
+      .addBack()
+      .each((_, node) => {
+        if ("name" in node && node.name.startsWith(prefix + ":"))
+          node.name = node.name.slice(prefix.length + 1);
+      });
+  }
   const channel = $("rss > channel, feed, rdf\\:RDF > channel").first();
   if (!channel.length) throw new Error("No RSS or Atom feed found");
+  const channelBase = webUrl(channel.attr("xml:base"), base);
   const site =
     webUrl(
       channel
         .children('link[rel="alternate"], link:not([rel])')
         .first()
         .attr("href") || channel.children("link").first().text(),
-      base,
-    ) || new URL(base).origin;
+      channelBase || base,
+    ) ||
+    channelBase ||
+    new URL(base).origin;
   const title =
     plain(channel.children("title").text()) || new URL(site).hostname;
   const now = Date.now();
@@ -229,6 +252,7 @@ export function parseFeed(xml: string, base: string) {
     .toArray()
     .flatMap((el) => {
       const item = $(el);
+      const itemBase = webUrl(item.attr("xml:base"), channelBase || base);
       const field = (key: string) => item.children(key).first().text().trim();
       const guid = field("guid") || field("id");
       const href =
@@ -242,7 +266,8 @@ export function parseFeed(xml: string, base: string) {
         rssId.attr("isPermaLink")?.toLowerCase() !== "false"
           ? webUrl(rssId.text(), undefined, true)
           : "";
-      const link = webUrl(href, site, true) || permalink;
+      const link =
+        webUrl(href, itemBase || channelBase || site, true) || permalink;
       if (
         !link &&
         (!guid ||
@@ -257,10 +282,10 @@ export function parseFeed(xml: string, base: string) {
           field("dc\\:date"),
       );
       const published = Number.isFinite(date) ? Math.min(date, now) : 0;
-      return [{ item, field, link, guid, published }];
+      return [{ item, field, link, guid, published, itemBase }];
     });
   const items = newest(candidates).map(
-    ({ item, field, link, guid, published }) => {
+    ({ item, field, link, guid, published, itemBase }) => {
       const content = item.children("content");
       const html =
         field("content\\:encoded") ||
@@ -271,7 +296,11 @@ export function parseFeed(xml: string, base: string) {
         field("summary");
       return {
         ...articleFields(
-          link || site,
+          webUrl(content.attr("xml:base"), itemBase || channelBase || base) ||
+            itemBase ||
+            channelBase ||
+            link ||
+            site,
           field("title"),
           html,
           item

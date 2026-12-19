@@ -61,9 +61,11 @@ async function fallback(request: Request, url: URL) {
     const entries = (await cache.keys()).filter((k) =>
       new URL(k.url).pathname.startsWith("/.folio/article/"),
     );
-    const records = await Promise.all(
-      entries.map(async (key) => (await cache.match(key))!.json()),
-    );
+    const records = (
+      await Promise.all(
+        entries.map(async (key) => (await cache.match(key))?.json()),
+      )
+    ).filter(Boolean);
     const feeds = new Map(records.map((r) => [r.feed.id, r.feed]));
     return Response.json({
       offline: true,
@@ -96,13 +98,25 @@ self.addEventListener("fetch", (event) => {
         const cached = await (await caches.open(shell)).match(url.pathname);
         if (cached) return cached;
       }
+      let response: Response;
       try {
-        const response = await fetch(req);
-        if (response.status === 401) await caches.delete(downloads);
-        return response;
+        response = await fetch(req);
       } catch {
         return fallback(req, url);
       }
+      // Never replace an authentication refusal with a cached response,
+      // including when the storage backend itself is unavailable.
+      if (response.status === 401 || response.status === 403) {
+        await caches.delete(downloads).catch(() => {});
+      }
+      if (
+        response.status === 404 &&
+        url.pathname.startsWith("/api/images/") &&
+        (await caches.has(downloads))
+      ) {
+        return fallback(req, url);
+      }
+      return response;
     })(),
   );
 });

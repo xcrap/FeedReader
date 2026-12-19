@@ -2,8 +2,8 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Library } from "./db";
 import { auth, type GoogleFetch } from "./auth";
-import { exportOpml, fetchFeed, outlines } from "./parse";
-import { feedFailure, synchronizer } from "./sync";
+import { exportOpml, fetchFeed } from "./parse";
+import { feedFailure, invalidateRefresh, synchronizer } from "./sync";
 import { feedAddress, feedPreviews } from "./health";
 import { mediaStore } from "./media";
 import { readingRoutes } from "./reading";
@@ -129,20 +129,10 @@ export function reader(
     return c.json({ busy: true });
   });
   app.get("/api/export", (c) => {
+    c.header("Cache-Control", "private, no-store");
     c.header("Content-Disposition", 'attachment; filename="folio.opml"');
     c.header("Content-Type", "application/xml; charset=utf-8");
     return c.body(exportOpml(lib.feeds()));
-  });
-  app.post("/api/import", async (c) => {
-    const entries = outlines(await c.req.text());
-    if (!entries.length || entries.length > 1000)
-      return c.json(
-        { error: "Choose an OPML file with 1 to 1000 feeds." },
-        400,
-      );
-    const ids = lib.subscribe(entries);
-    if (ids.length) void run(ids);
-    return c.json({ count: ids.length });
   });
   app.post("/api/feeds", async (c) => {
     const input = await c.req.json();
@@ -215,6 +205,17 @@ export function reader(
     const id = Number(c.req.param("id")),
       old = lib.feed(id);
     if (!old) return c.notFound();
+    const original = input?.original;
+    if (
+      original &&
+      (original.title !== old.title ||
+        original.folder !== old.folder ||
+        original.url !== old.url)
+    )
+      return c.json(
+        { error: "This feed changed. Reopen it and try again." },
+        409,
+      );
     const title = text(input?.title, 200),
       folder = text(input?.folder),
       url = input?.url === undefined ? old.url : feedAddress(input.url);
@@ -239,6 +240,7 @@ export function reader(
         id,
       );
     })();
+    if (data) invalidateRefresh(lib, id);
     return c.json({ ok: true });
   });
   app.delete("/api/feeds/:id", (c) => {

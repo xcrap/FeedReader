@@ -1,14 +1,51 @@
 import { useState } from "react";
 import { Check, ChevronRight, Pause, Play } from "lucide-react";
 import { api, type Feed } from "./common";
+import { forgetFolderWrites } from "./sync";
+
+export type FolderRename = { from: string; to: string };
 
 type Controls = {
   feeds: Feed[];
   busy: boolean;
   submit: (fn: () => Promise<void>) => Promise<void>;
-  changed: (id?: number) => void;
+  changed: (id?: number, renamed?: FolderRename) => void;
   notify: (message: string) => void;
 };
+
+// Match only the first entry in a position key. Folder names can include
+// quotes, slashes or other text that would break a simple prefix rewrite.
+export function renameLocalFolder(
+  storage: Storage,
+  { from, to }: FolderRename,
+) {
+  const oldView = "folder:" + from;
+  const newView = "folder:" + to;
+  const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i));
+  for (const key of keys) {
+    if (!key?.startsWith("folio:")) continue;
+    const value = storage.getItem(key);
+    if (value === null) continue;
+    let destination: string;
+    if (key === "folio:" + oldView) destination = "folio:" + newView;
+    else if (key.startsWith("folio:position:[")) {
+      let parts;
+      try {
+        parts = JSON.parse(key.slice("folio:position:".length));
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(parts) || parts[0] !== oldView) continue;
+      parts[0] = newView;
+      destination = "folio:position:" + JSON.stringify(parts);
+    } else if (key === "folio:view" && value === JSON.stringify(oldView)) {
+      storage.setItem(key, JSON.stringify(newView));
+      continue;
+    } else continue;
+    storage.setItem(destination, value);
+    storage.removeItem(key);
+  }
+}
 
 function Folders({ feeds }: { feeds: Feed[] }) {
   return [...new Set(feeds.map((f) => f.folder))].sort().map((folder) => (
@@ -33,6 +70,8 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
   );
   const all = visible.length > 0 && visible.every((f) => selected.has(f.id));
   const chosen = feeds.filter((f) => selected.has(f.id));
+  const hidden =
+    chosen.length - visible.filter((f) => selected.has(f.id)).length;
   function select(ids: number[], include: boolean) {
     const next = new Set(selected);
     for (const id of ids) include ? next.add(id) : next.delete(id);
@@ -49,15 +88,14 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
         folder: target,
         original: folder,
       });
-      if (action === "rename") {
-        // Preserve the reader's folder preferences on this device.
+      if (action === "rename" && count) {
+        const renamed = { from: folder, to: target.trim() };
+        forgetFolderWrites(folder);
         try {
-          const prefs = localStorage.getItem("folio:folder:" + folder);
-          if (prefs)
-            localStorage.setItem("folio:folder:" + target.trim(), prefs);
+          renameLocalFolder(localStorage, renamed);
         } catch {}
-      }
-      changed();
+        changed(undefined, renamed);
+      } else changed();
       notify(
         action === "rename"
           ? "Folder renamed"
@@ -113,6 +151,7 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
     <div className="organize">
       <div className="organize-row">
         <select
+          disabled={busy}
           aria-label="Filter by folder"
           value={folder}
           onChange={(e) => {
@@ -139,6 +178,7 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
       </div>
       <input
         type="search"
+        disabled={busy}
         aria-label="Find feeds"
         placeholder="Find feeds"
         value={filter}
@@ -156,7 +196,10 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
         >
           {all ? "Deselect visible" : "Select visible"}
         </button>
-        <small aria-live="polite">{selected.size} selected</small>
+        <small aria-live="polite">
+          {selected.size} selected
+          {hidden ? ` (${hidden} hidden)` : ""}
+        </small>
         {!!selected.size && (
           <button disabled={busy} onClick={() => setSelected(new Set())}>
             Clear
@@ -187,6 +230,7 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
         <input
           placeholder="Choose or create a folder"
           aria-label="Destination folder"
+          disabled={busy}
           maxLength={80}
           list="destinations"
           value={target}
@@ -347,7 +391,7 @@ export function Discovery({
 }
 
 export type ImportPlan = {
-  xml: string;
+  token: string;
   entries: { title: string; folder: string }[];
   duplicates: number;
   invalid: number;
@@ -389,7 +433,9 @@ export function ImportReview({
           disabled={busy || !total}
           onClick={() =>
             void submit(async () => {
-              const { count } = await api("import", "POST", plan.xml);
+              const { count } = await api("import", "POST", {
+                token: plan.token,
+              });
               changed();
               notify(
                 count

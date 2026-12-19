@@ -1,5 +1,6 @@
 import { api, type Action, type Article, type Feed } from "./common";
 import { imageUrl } from "./images";
+import { clearReadingCache } from "./sync";
 
 const downloads = "folio-downloads";
 const key = "folio:offline-actions";
@@ -11,36 +12,81 @@ export type Account = {
   offline?: boolean;
 };
 type Change = { ids: number[]; action: Action };
-export async function clearDownloads() {
+export type Download = { article: Article; feed: Feed };
+type DownloadBody = {
+  body: string;
+  embeddedCover: boolean;
+  offlineFull: boolean;
+};
+export const logoutKey = "folio:signed-out";
+export async function clearDownloads(signOut = true) {
+  clearReadingCache();
   try {
     localStorage.removeItem(key);
+    sessionStorage.removeItem("folio:unfinished");
+    if (signOut) localStorage.setItem(logoutKey, String(Date.now()));
   } catch {}
-  if ("caches" in window) await caches.delete(downloads);
+  if ("caches" in window) await caches.delete(downloads).catch(() => {});
 }
 export async function downloaded(user: Account) {
-  if (!("caches" in window) || !(await caches.has(downloads)))
-    return new Set<number>();
+  const copies = new Map<number, Download>();
+  if (!("caches" in window) || !(await caches.has(downloads))) return copies;
   const cache = await caches.open(downloads);
   const previous = await (await cache.match("/.folio/account"))?.json();
-  // The first download may still be saving its images during a poll.
-  if (!previous) return new Set<number>();
+  if (!previous) return copies; // First download still running
   if (
     !user.email ||
-    previous?.email !== user.email ||
-    previous.expires <= Date.now()
+    previous.email !== user.email ||
+    !previous.expires ||
+    previous.expires <= Date.now() ||
+    previous.expires !== user.expires
   ) {
-    await clearDownloads();
-    return new Set<number>();
+    await caches.delete(downloads);
+    return copies;
   }
-  return new Set(
-    (await cache.keys())
-      .map((req) =>
-        Number(
-          /^\/\.folio\/article\/(\d+)$/.exec(new URL(req.url).pathname)?.[1],
-        ),
-      )
-      .filter(Number.isSafeInteger),
+  const entries = (await cache.keys()).filter((req) =>
+    new URL(req.url).pathname.startsWith("/.folio/article/"),
   );
+  await Promise.all(
+    entries.map(async (req) => {
+      const row = await (await cache.match(req))?.json();
+      if (row?.article && row.feed) copies.set(row.article.id, row);
+    }),
+  );
+  return copies;
+}
+export async function downloadBody(id: number): Promise<DownloadBody> {
+  const cache = await caches.open(downloads);
+  const account = await (await cache.match("/.folio/account"))?.json();
+  if (
+    !account?.expires ||
+    account.expires <= Date.now() ||
+    !(await cache.match(entry(id)))
+  )
+    throw Error("Offline copy unavailable.");
+  const path = "/api/articles/" + id;
+  const result = await (await cache.match(path))?.json();
+  if (typeof result?.body !== "string")
+    throw Error("Offline copy unavailable.");
+  // Older full copies only recorded the version with a second cache key.
+  return {
+    ...result,
+    offlineFull: result.offlineFull ?? !!(await cache.match(path + "/full")),
+  };
+}
+export function localLibrary(
+  copies: Map<number, Download>,
+  articles: Article[],
+) {
+  const live = new Map(articles.map((a) => [a.id, a]));
+  const rows = Array.from(copies.values(), ({ article }) => {
+    const item = live.get(article.id);
+    return item
+      ? { ...article, seen: item.seen, saved: item.saved, opened: item.opened }
+      : { ...article };
+  });
+  localChanges(rows);
+  return rows.sort((a, b) => b.published - a.published || b.id - a.id);
 }
 async function remove(cache: Cache, id: number) {
   const match = new RegExp("^/api/(articles|images)/" + id + "(/|$)");
@@ -110,7 +156,7 @@ export async function toggleDownload(
       current.expires !== user.expires
     )
       throw Error();
-    await cache.put(path, Response.json(body));
+    await cache.put(path, Response.json({ ...body, offlineFull: full }));
     if (full) await cache.put(path + "/full", Response.json(body));
     await cache.put(
       "/.folio/account",
@@ -120,7 +166,11 @@ export async function toggleDownload(
         expires: user.expires,
       }),
     );
-    await cache.put(entry(article.id), Response.json({ article, feed }));
+    // Do not retain subscription URLs, which may contain a private token.
+    await cache.put(
+      entry(article.id),
+      Response.json({ article, feed: { ...feed, site: "", url: "" } }),
+    );
     return missing
       ? "Saved offline. Some images were unavailable."
       : "Saved for offline reading";
@@ -135,7 +185,15 @@ export async function toggleDownload(
 export function offlineActions(): Change[] {
   try {
     const records = JSON.parse(localStorage.getItem(key) || "[]");
-    return Array.isArray(records) ? records : [];
+    return Array.isArray(records)
+      ? records.filter(
+          (c) =>
+            Array.isArray(c?.ids) &&
+            c.ids.length <= 50000 &&
+            c.ids.every(Number.isSafeInteger) &&
+            ["save", "unsave", "open", "read", "unread"].includes(c.action),
+        )
+      : [];
   } catch {
     return [];
   }
@@ -151,7 +209,12 @@ async function updateCopies(change: Change) {
     return;
   const cache = await caches.open(downloads);
   const ids = new Set(change.ids);
-  for (const key of await cache.keys()) {
+  // A single click should not enumerate every cached photo.
+  const entries =
+    ids.size < 20
+      ? [...ids].map((id) => new Request(new URL(entry(id), location.origin)))
+      : await cache.keys();
+  for (const key of entries) {
     const id = Number(
       /^\/\.folio\/article\/(\d+)$/.exec(new URL(key.url).pathname)?.[1],
     );
@@ -167,6 +230,13 @@ async function commit(change: Change) {
   await api("articles", "PATCH", change);
   await updateCopies(change).catch(() => {});
 }
+// Coordinate tabs when a connection returns so two windows cannot replay
+// the same action after a newer Undo.
+function withLock<T>(task: () => Promise<T>) {
+  if (typeof navigator !== "undefined" && navigator.locks)
+    return navigator.locks.request(key, task);
+  return task();
+}
 export async function sendChange(change: Change) {
   try {
     await syncChanges();
@@ -178,15 +248,18 @@ export async function sendChange(change: Change) {
       !(await caches.has(downloads))
     )
       throw error;
-    const queue = offlineActions();
-    queue.push(change);
-    localStorage.setItem(key, JSON.stringify(queue));
+    await withLock(async () => {
+      const queue = offlineActions();
+      queue.push(change);
+      localStorage.setItem(key, JSON.stringify(queue));
+    });
   }
 }
 // Keep replay ordered even when a reconnect, a poll and a new action coincide.
 let replay: Promise<void> | undefined;
 export function syncChanges() {
-  return (replay ??= drain().finally(() => {
+  if (!offlineActions().length) return Promise.resolve();
+  return (replay ??= withLock(drain).finally(() => {
     replay = undefined;
   }));
 }
@@ -214,7 +287,7 @@ export function localChanges(articles: Article[]) {
       applyChange(row, action);
     }
 }
-function applyChange(row: Article, action: Action) {
+export function applyChange(row: Article, action: Action) {
   if (action === "open" || action === "read" || action === "unread")
     row.seen = Number(action !== "unread");
   if (action === "open") row.opened = Date.now();

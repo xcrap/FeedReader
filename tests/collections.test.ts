@@ -8,12 +8,19 @@ import {
 import { openLibrary } from "../src/db";
 import { parseFeed } from "../src/parse";
 import {
+  activeStories,
   blankFilter,
   dailyDigest,
+  digestTimeline,
   dateBound,
+  groupStories,
   localDay,
   duplicateMap,
+  matchingStories,
+  mutedIds,
+  searchCandidates,
 } from "../web/collectionLogic";
+import { folderVisit, selection, visibleArticles } from "../web/timeline";
 import type { Article, Feed } from "../web/common";
 
 const feed = {
@@ -317,7 +324,7 @@ test("collection dialogs expose the search, preview and filter controls", async 
   function Example({ page }: { page: Page }) {
     const controller = useCollections(feeds, articles, "all", () => {});
     return createElement(CollectionDialogs, {
-      collections: { ...controller, editor: { page } },
+      collections: { ...controller, muted: new Set([1]), editor: { page } },
     });
   }
   const html = (page: Page) =>
@@ -326,9 +333,266 @@ test("collection dialogs expose the search, preview and filter controls", async 
   expect(search).toContain("Search library");
   expect(search).toContain("Archives");
   expect(search).toContain("Article body");
+  expect(search).toContain("Include muted articles");
+  expect(html("smart")).not.toContain("Include muted articles");
   expect(search).toContain("Journal");
   expect(html("smart")).toContain("Folder name");
   expect(html("mute")).toContain("Preview matches");
   expect(html("manage")).toContain("Duplicate groups");
   lib.db.close();
+});
+
+test("the legacy search index upgrades without altering articles, read status or filters", async () => {
+  const lib = openLibrary(":memory:");
+  const id = lib.subscribe([feed])[0]!;
+  lib.saveFeed(id, parseFeed(rss, feed.url));
+  lib.db.exec(`
+    CREATE VIRTUAL TABLE folio_search USING fts5(title,snippet,body, tokenize='unicode61 remove_diacritics 2');
+    CREATE TABLE folio_search_dirty(id INTEGER PRIMARY KEY);
+    CREATE TRIGGER folio_search_delete AFTER DELETE ON articles BEGIN
+      DELETE FROM folio_search WHERE rowid=old.id;
+      DELETE FROM folio_search_dirty WHERE id=old.id;
+    END;
+    INSERT INTO folio_search(rowid,title,snippet,body) SELECT id,title,snippet,'Old index' FROM articles;
+    CREATE TABLE folio_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, filter TEXT NOT NULL);
+    UPDATE articles SET seen=1, saved=24, opened=12;
+  `);
+  lib.db
+    .query("INSERT INTO folio_rules(name,kind,filter) VALUES(?,?,?)")
+    .run(
+      "Journeys",
+      "smart",
+      JSON.stringify({ ...blankFilter, text: "boat", scope: "body" }),
+    );
+  const before = lib.articles();
+  const routes = collectionRoutes(lib);
+  const library = (await (
+    await routes.request("/api/collections")
+  ).json()) as Collections;
+  expect(library.rules[0]).toMatchObject({
+    name: "Journeys",
+    ids: [before[0]!.id],
+  });
+  expect(lib.articles()).toEqual(before);
+  expect(
+    lib.db.query("SELECT COUNT(*) AS n FROM folio_search_dirty").get(),
+  ).toEqual({ n: 0 });
+  collectionRoutes(lib);
+  expect(
+    lib.db.query("SELECT COUNT(*) AS n FROM folio_search_dirty").get(),
+  ).toEqual({ n: 0 });
+  lib.db.exec("DELETE FROM feeds");
+  expect(lib.db.query("SELECT COUNT(*) AS n FROM folio_search").get()).toEqual({
+    n: 0,
+  });
+  lib.db.close();
+});
+
+test("FTS matches inline words but never joins phrases across feed and full versions", async () => {
+  const { lib, search } = setup(true);
+  const a = lib.articles()[0]!;
+  lib.db
+    .query("UPDATE articles SET body=? WHERE id=?")
+    .run("<p>Aço<strong>res</strong></p><p>Waterfront</p>", a.id);
+  lib.db
+    .query("INSERT INTO full_stories VALUES(?,?,?,1)")
+    .run(a.id, a.link, "<p>Ferry crossing</p>");
+  expect(await search({ text: "acores waterfront", scope: "body" })).toEqual([
+    a.id,
+  ]);
+  expect(await search({ text: "ferry crossing", scope: "body" })).toEqual([
+    a.id,
+  ]);
+  expect(await search({ text: "waterfront ferry", scope: "body" })).toEqual([]);
+  expect(await search({ text: "waterfront ferry" })).toEqual([]);
+  expect(await search({ text: "ferry crossing", scope: "title" })).toEqual([]);
+  lib.db
+    .query("UPDATE articles SET link='https://example.net/new' WHERE id=?")
+    .run(a.id);
+  expect(await search({ text: "ferry", scope: "body" })).toEqual([]);
+  lib.db.close();
+});
+
+test("active search and smart previews apply local bookmark and read changes immediately", async () => {
+  const { lib, search } = setup();
+  const articles = lib.articles().map((a) => ({ ...a, image: false }));
+  const [unread, read] = articles;
+  const ids = new Set(
+    await search(searchCandidates({ ...blankFilter, state: "saved" })),
+  );
+  expect(matchingStories(articles, ids, "saved")).toEqual([]);
+  unread!.saved = 40;
+  expect(matchingStories(articles, ids, "saved")).toEqual([unread!]);
+  read!.seen = 0;
+  unread!.seen = 1;
+  expect(matchingStories(articles, ids, "read")).toEqual([unread!]);
+  expect(matchingStories(articles, ids, "unread")).toEqual([read!]);
+  expect(
+    matchingStories(articles, ids, "unread", new Set([unread!.id])),
+  ).toEqual(articles);
+  const sources = new Map(lib.feeds().map((f) => [f.id, f]));
+  const muted = new Set([unread!.id]);
+  expect(
+    matchingStories(activeStories(articles, sources, muted), ids, "all"),
+  ).toEqual([read!]);
+  expect(matchingStories(activeStories(articles, sources), ids, "all")).toEqual(
+    articles,
+  );
+  sources.get(unread!.feedId)!.paused = 1;
+  expect(activeStories(articles, sources)).toEqual([]);
+  lib.db.close();
+});
+
+test("muted unread stories do not reopen Today or All or enter the archive", async () => {
+  const { lib, post, get } = setup();
+  const articles = lib.articles().map((a) => ({ ...a, image: false }));
+  const feeds = lib.feeds();
+  const sources = new Map(feeds.map((f) => [f.id, f]));
+  await post({
+    name: "Quiet",
+    kind: "mute",
+    filter: { ...blankFilter, text: "short headline" },
+  });
+  const muted = mutedIds((await get()).rules);
+  const active = activeStories(articles, sources, muted);
+  for (const view of ["all", "today", "folder:Arts"]) {
+    expect(
+      folderVisit(view, { articles: active, feeds, busy: false }, undefined, 1),
+    ).toBe("caughtUp");
+    const rows = selection(active, sources, view, 1, "");
+    expect(visibleArticles(rows, "archives", false, new Set())).toEqual([
+      articles[1]!,
+    ]);
+    expect(visibleArticles(rows, "timeline", true, new Set())).toEqual([]);
+  }
+  expect(lib.articles()[0]?.seen).toBe(0);
+  lib.db.close();
+});
+
+test("a pending arrival does not evict an existing digest pick before reveal", () => {
+  const now = 100000000;
+  const feeds = new Map<number, Feed>(
+    [1, 2].map((id) => [
+      id,
+      { ...feed, id, checked: 0, lastSuccess: 0, error: "" },
+    ]),
+  );
+  const items: Article[] = Array.from({ length: 14 }, (_, index) => ({
+    id: index + 1,
+    feedId: index === 13 ? 2 : 1,
+    title: "News",
+    published: now - index * 1000,
+    seen: 0,
+    saved: 0,
+    opened: 0,
+    image: false,
+    link: "",
+    snippet: "",
+  }));
+  const waiting = new Set([1, 14]);
+  const existing = items.filter((a) => !waiting.has(a.id));
+  const expected = dailyDigest(existing, feeds, new Map(), now);
+  const rows = digestTimeline(items, feeds, [[13, 14]], now, waiting);
+  expect(rows.filter((a) => !waiting.has(a.id))).toEqual(expected);
+  const revealed = digestTimeline(items, feeds, [[13, 14]], now, new Set());
+  expect(revealed).toHaveLength(12);
+  expect(rows.filter((a) => waiting.has(a.id))).toEqual(
+    revealed.filter((a) => waiting.has(a.id)),
+  );
+  for (const item of rows.filter((a) => waiting.has(a.id))) {
+    expect(rows.indexOf(item)).toBe(revealed.indexOf(item));
+  }
+});
+
+test("duplicate groups do not count a single source twice or group unrelated homepage links", () => {
+  const title = "A lengthy headline shared between news publications";
+  const common = {
+    canonical: "https://example.org/report",
+    title,
+    published: 0,
+  };
+  const stories = [
+    { ...common, id: 1, feedId: 1 },
+    { ...common, id: 2, feedId: 2 },
+    { ...common, id: 3, feedId: 2 },
+  ];
+  expect(duplicateGroups(stories)).toEqual([[1, 2]]);
+  expect(
+    duplicateGroups(
+      stories.map((s) => ({
+        ...s,
+        canonical: "https://example.org/",
+        title: "Item " + s.id,
+      })),
+    ),
+  ).toEqual([]);
+});
+
+test("a deleted duplicate group returns to the available groups without showing a singleton", () => {
+  const { lib } = setup();
+  const items = lib.articles().map((a) => ({ ...a, image: false }));
+  const third = { ...items[0]!, id: 3 };
+  const all = [third, ...items];
+  const groups = [[3, 4], items.map((a) => a.id)];
+  expect(groupStories(all, groups, 3)).toEqual(items);
+  expect(groupStories(all, groups, 4)).toEqual(items);
+  expect(groupStories(all, groups)).toEqual(items);
+  lib.db.close();
+});
+
+test("muting the source that connects two unrelated articles dissolves their duplicate group", async () => {
+  const { lib, get, post } = setup();
+  const feeds = lib.subscribe([
+    { ...feed, title: "Bridge", url: "https://example.net/feed" },
+    { ...feed, title: "Other", url: "https://example.com/feed" },
+  ]);
+  const title = "A lengthy matching headline about public transportation";
+  for (const [index, id] of feeds.entries()) {
+    const link =
+      index === 0 ? "https://example.org/1" : "https://example.com/other";
+    const source = lib.feed(id)!;
+    lib.saveFeed(
+      id,
+      parseFeed(
+        `<rss><channel><title>Journal</title><item><title>${title}</title><link>${link}</link></item></channel></rss>`,
+        source.url,
+      ),
+    );
+  }
+  expect((await get()).duplicates[0]).toHaveLength(3);
+  const mute = await post({
+    name: "Muted bridge",
+    kind: "mute",
+    filter: { ...blankFilter, text: "transportation", feed: feeds[0] },
+  });
+  const { id } = (await mute.json()) as { id: number };
+  expect((await get()).duplicates).toEqual([]);
+  await post({ enabled: false }, "/" + id, "PATCH");
+  expect((await get()).duplicates[0]).toHaveLength(3);
+  lib.db.close();
+});
+
+test("a less recent digest arrival keeps its destination index", () => {
+  const now = 100000000;
+  const feeds = new Map<number, Feed>([
+    [1, { ...feed, id: 1, checked: 0, lastSuccess: 0, error: "" }],
+  ]);
+  const items: Article[] = Array.from({ length: 14 }, (_, index) => ({
+    id: index + 1,
+    feedId: 1,
+    title: "News",
+    published: now - index * 1000,
+    seen: 0,
+    saved: 0,
+    opened: 0,
+    image: false,
+    link: "",
+    snippet: "",
+  }));
+  const pending = new Set([9]);
+  const before = digestTimeline(items, feeds, [], now, pending);
+  const after = digestTimeline(items, feeds, [], now, new Set());
+  expect(before[8]!.id).toBe(9);
+  expect(after[8]!.id).toBe(9);
+  expect(before.filter((a) => !pending.has(a.id))).toHaveLength(12);
 });

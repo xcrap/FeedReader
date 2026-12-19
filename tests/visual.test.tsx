@@ -1,4 +1,5 @@
-import { activity } from "../web/LibraryTools";
+import { activity, Statistics } from "../web/LibraryTools";
+import { paragraphAt } from "../web/ReaderBody";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { coverSlides, swipeDirection } from "../web/Gallery";
@@ -32,15 +33,17 @@ const feed: Feed = {
 };
 const noop = () => {};
 
-test("masonry counts only crossed cards when neighboring columns have taller photos", () => {
-  const rows = [300, -51, -50, 0, 1, -24, 152].map((bottom, i) => ({
-    dataset: { unreadId: String(i + 1) },
-    getBoundingClientRect: () => ({ bottom }),
-  }));
-  expect(crossedUnread(rows, 0, 50, false, true)).toEqual([4, 6]);
-  expect(crossedUnread(rows, 0, 50, true, true)).toEqual([1, 4, 5, 6, 7]);
-  expect(crossedUnread(rows, 0, 0, true, true)).toEqual([1, 5, 7]);
-  expect(crossedUnread(rows, 0, -50, true, true)).toEqual([]);
+test("five column grid finishes the two remaining articles on the last row", () => {
+  const rows = [-90, -90, -90, -90, -90, -10, -10, -10, -10, -10, 120, 120].map(
+    (bottom, i) => ({
+      dataset: { unreadId: String(i + 1) },
+      getBoundingClientRect: () => ({ bottom }),
+    }),
+  );
+  expect(crossedUnread(rows, 0, 50)).toEqual([6, 7, 8, 9, 10]);
+  expect(crossedUnread(rows, 0, 50, true)).toEqual([6, 7, 8, 9, 10, 11, 12]);
+  expect(crossedUnread(rows, 0, 0, true)).toEqual([11, 12]);
+  expect(crossedUnread(rows, 0, -50, true)).toEqual([]);
 });
 
 test("photo viewer preserves source order, skips missing covers and selects the clicked article", () => {
@@ -66,11 +69,11 @@ test("gallery swipes ignore short, diagonal and vertical movements", () => {
   expect(swipeDirection(-8, 100)).toBe(0);
 });
 
-test("masonry renders accessible photo, article, alternative sources and save controls", () => {
+test("five column grid renders accessible photo, article, alternative sources and save controls", () => {
   const html = renderToStaticMarkup(
     <>
-      <Layout layout="masonry" change={noop} />
-      <StoryList layout="masonry">
+      <Layout layout="grid5" change={noop} />
+      <StoryList layout="grid5">
         <Story
           article={article}
           feed={feed}
@@ -84,8 +87,8 @@ test("masonry renders accessible photo, article, alternative sources and save co
       </StoryList>
     </>,
   );
-  expect(html).toContain("Masonry view");
-  expect(html).toContain("stories masonry");
+  expect(html).toContain("5 column grid view");
+  expect(html).toContain("stories grid grid5");
   expect(html).toContain("View photo for Winter light");
   expect(html).toContain("View 3 sources");
   expect(html).toContain("Article actions");
@@ -103,6 +106,8 @@ test("feed entries without a public link still support focus mode and omit link 
     />,
   );
   expect(html).toContain("Focus mode");
+  expect(html).toContain('aria-label="Article text"');
+  expect(html).toMatch(/tabindex="0"/i);
   expect(html).not.toContain("Copy link");
   expect(html).not.toContain("Read original");
   expect(html).not.toContain("Open original");
@@ -122,4 +127,42 @@ test("activity separates scrolling, bookmarks and opened stories per source", ()
     { feed, total: 2, opened: 1, saved: 0, seen: 2 },
     { feed: second, total: 1, opened: 0, saved: 1, seen: 0 },
   ]);
+});
+
+test("both grids load the same cached thumbnails as the list", () => {
+  const render = (layout: "grid" | "list" | "grid5") =>
+    renderToStaticMarkup(
+      <StoryList layout={layout}>
+        <Story
+          article={article}
+          feed={feed}
+          priority="auto"
+          open={noop}
+          act={noop}
+        />
+      </StoryList>,
+    );
+  for (const layout of ["grid", "list", "grid5"] as const)
+    expect(render(layout)).toContain("/api/images/8?size=card&amp;v=abc");
+});
+
+test("paragraph resume starts only when the text reaches the reading edge", () => {
+  const blocks = [
+    { top: 320, bottom: 390 },
+    { top: 400, bottom: 480 },
+  ].map((rect) => ({ getBoundingClientRect: () => rect }));
+  expect(paragraphAt(blocks, 14)).toBe(0);
+  expect(paragraphAt(blocks, 320)).toBe(1);
+  expect(paragraphAt(blocks, 390)).toBe(2);
+  expect(paragraphAt(blocks, 420)).toBe(2);
+  expect(paragraphAt(blocks, 480)).toBe(0);
+});
+
+test("statistics include per-source read counts and an empty library message", () => {
+  const render = (feeds: Feed[], articles: Article[]) =>
+    renderToStaticMarkup(
+      <Statistics feeds={feeds} articles={articles} close={noop} goto={noop} />,
+    );
+  expect(render([feed], [{ ...article, seen: 1 }])).toContain("1 read");
+  expect(render([], [])).toContain("No subscriptions yet.");
 });
