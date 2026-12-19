@@ -1,8 +1,11 @@
+import { previousNamespace } from "../src/legacy";
+import { upgradeDownloads } from "./upgrade";
 // The HTTP shell contains no account data. Only explicitly downloaded stories
 // are eligible for private offline fallback, and only on a network failure.
 declare const SHELL_ASSETS: string[];
-const shell = "folio-shell-" + SHELL_ASSETS.find((url) => url.endsWith(".js"));
-const downloads = "folio-downloads";
+const shell =
+  "feedreader-shell-" + SHELL_ASSETS.find((url) => url.endsWith(".js"));
+const downloads = "feedreader-downloads";
 type Lifetime = { waitUntil(task: Promise<unknown>): void };
 declare const self: {
   clients: { claim(): Promise<void> };
@@ -33,8 +36,13 @@ self.addEventListener("install", (event) =>
 self.addEventListener("activate", (event) =>
   event.waitUntil(
     (async () => {
+      await upgradeDownloads().catch(() => {});
       for (const name of await caches.keys())
-        if (name.startsWith("folio-shell-") && name !== shell)
+        if (
+          (name.startsWith("feedreader-shell-") ||
+            name.startsWith(previousNamespace + "-shell-")) &&
+          name !== shell
+        )
           await caches.delete(name);
       await self.clients.claim();
     })(),
@@ -50,7 +58,7 @@ async function fallback(request: Request, url: URL) {
     );
   }
   const cache = await caches.open(downloads);
-  const account = await (await cache.match("/.folio/account"))?.json();
+  const account = await (await cache.match("/.feedreader/account"))?.json();
   if (!account?.expires || account.expires <= Date.now()) {
     await caches.delete(downloads);
     return Response.error();
@@ -59,7 +67,7 @@ async function fallback(request: Request, url: URL) {
     return Response.json({ ...account, offline: true });
   if (url.pathname === "/api/library") {
     const entries = (await cache.keys()).filter((k) =>
-      new URL(k.url).pathname.startsWith("/.folio/article/"),
+      new URL(k.url).pathname.startsWith("/.feedreader/article/"),
     );
     const records = (
       await Promise.all(
@@ -108,6 +116,7 @@ self.addEventListener("fetch", (event) => {
       // including when the storage backend itself is unavailable.
       if (response.status === 401 || response.status === 403) {
         await caches.delete(downloads).catch(() => {});
+        await caches.delete(previousNamespace + "-downloads").catch(() => {});
       }
       if (
         response.status === 404 &&

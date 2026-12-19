@@ -122,7 +122,9 @@ test("full text indexing handles imports, edits, removal and cached article chan
   expect(await search({ text: "acores" })).toEqual([]);
   lib.db.exec("DELETE FROM feeds");
   expect(await search({ text: "research" })).toEqual([]);
-  expect(lib.db.query("SELECT COUNT(*) AS n FROM folio_search").get()).toEqual({
+  expect(
+    lib.db.query("SELECT COUNT(*) AS n FROM feedreader_search").get(),
+  ).toEqual({
     n: 0,
   });
   lib.db.close();
@@ -347,18 +349,18 @@ test("the legacy search index upgrades without altering articles, read status or
   const id = lib.subscribe([feed])[0]!;
   lib.saveFeed(id, parseFeed(rss, feed.url));
   lib.db.exec(`
-    CREATE VIRTUAL TABLE folio_search USING fts5(title,snippet,body, tokenize='unicode61 remove_diacritics 2');
-    CREATE TABLE folio_search_dirty(id INTEGER PRIMARY KEY);
-    CREATE TRIGGER folio_search_delete AFTER DELETE ON articles BEGIN
-      DELETE FROM folio_search WHERE rowid=old.id;
-      DELETE FROM folio_search_dirty WHERE id=old.id;
+    CREATE VIRTUAL TABLE feedreader_search USING fts5(title,snippet,body, tokenize='unicode61 remove_diacritics 2');
+    CREATE TABLE feedreader_search_dirty(id INTEGER PRIMARY KEY);
+    CREATE TRIGGER feedreader_search_delete AFTER DELETE ON articles BEGIN
+      DELETE FROM feedreader_search WHERE rowid=old.id;
+      DELETE FROM feedreader_search_dirty WHERE id=old.id;
     END;
-    INSERT INTO folio_search(rowid,title,snippet,body) SELECT id,title,snippet,'Old index' FROM articles;
-    CREATE TABLE folio_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, filter TEXT NOT NULL);
+    INSERT INTO feedreader_search(rowid,title,snippet,body) SELECT id,title,snippet,'Old index' FROM articles;
+    CREATE TABLE feedreader_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, filter TEXT NOT NULL);
     UPDATE articles SET seen=1, saved=24, opened=12;
   `);
   lib.db
-    .query("INSERT INTO folio_rules(name,kind,filter) VALUES(?,?,?)")
+    .query("INSERT INTO feedreader_rules(name,kind,filter) VALUES(?,?,?)")
     .run(
       "Journeys",
       "smart",
@@ -375,14 +377,16 @@ test("the legacy search index upgrades without altering articles, read status or
   });
   expect(lib.articles()).toEqual(before);
   expect(
-    lib.db.query("SELECT COUNT(*) AS n FROM folio_search_dirty").get(),
+    lib.db.query("SELECT COUNT(*) AS n FROM feedreader_search_dirty").get(),
   ).toEqual({ n: 0 });
   collectionRoutes(lib);
   expect(
-    lib.db.query("SELECT COUNT(*) AS n FROM folio_search_dirty").get(),
+    lib.db.query("SELECT COUNT(*) AS n FROM feedreader_search_dirty").get(),
   ).toEqual({ n: 0 });
   lib.db.exec("DELETE FROM feeds");
-  expect(lib.db.query("SELECT COUNT(*) AS n FROM folio_search").get()).toEqual({
+  expect(
+    lib.db.query("SELECT COUNT(*) AS n FROM feedreader_search").get(),
+  ).toEqual({
     n: 0,
   });
   lib.db.close();

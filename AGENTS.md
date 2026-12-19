@@ -1,6 +1,6 @@
-# Working on Folio
+# Working on FeedReader
 
-Folio is a private reader for a single Google Workspace user. The source repository is public.
+FeedReader is a private reader for a single Google Workspace user. The source repository is public.
 
 ## Project map
 
@@ -24,7 +24,7 @@ Run `bun run check`, `bun test` and `bun run build` before publishing. Exercise 
 
 ## Data and access
 
-Keep real addresses, subscriptions, deployment details, session identifiers, OAuth files, credentials, database files and screenshots with personal data out of Git. Use fictional examples in tests and documentation. Keep public copy focused on Folio without naming other reader services.
+Keep real addresses, subscriptions, deployment details, session identifiers, OAuth files, credentials, database files and screenshots with personal data out of Git. Use fictional examples in tests and documentation. Keep public copy focused on FeedReader without naming other reader services.
 
 Keep the exact email and Workspace domain checks, PKCE, state, nonce, signature validation, secure cookies and origin checks. Do not add a login bypass. Use a separate test environment when verifying sessions.
 

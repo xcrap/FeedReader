@@ -38,9 +38,10 @@ async function preview(lib: Library, a: Article, fetchPage: typeof download) {
 function inlinePhotos(id: number, body: string, cover: string) {
   const sources = new Map<string, string>();
   let embeddedCover = false;
-  if (!body.includes("<folio-image")) return { body, embeddedCover, sources };
+  if (!body.includes("<feedreader-image"))
+    return { body, embeddedCover, sources };
   const $ = load(body, {}, false);
-  $("folio-image").each((_, node) => {
+  $("feedreader-image").each((_, node) => {
     const placeholder = $(node);
     const url = webUrl(placeholder.attr("data-url"));
     if (!url || sources.size >= photoLimit) {

@@ -1,3 +1,4 @@
+import { upgradeBrowserStorage } from "./upgrade";
 import { createRoot } from "react-dom/client";
 import {
   useEffect,
@@ -1557,4 +1558,6 @@ function Workspace({ user }: { user: User }) {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+void upgradeBrowserStorage().finally(() => {
+  createRoot(document.getElementById("root")!).render(<App />);
+});

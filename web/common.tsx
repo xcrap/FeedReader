@@ -49,7 +49,7 @@ export function Brand() {
           <path d="M8 25h10v2a6 6 0 0 1-6 6H8Z" opacity=".65" />
         </g>
       </svg>
-      Folio
+      FeedReader
     </span>
   );
 }

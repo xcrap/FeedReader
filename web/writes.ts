@@ -1,7 +1,7 @@
 import type { Action } from "./common";
 
 type Change = { action: Action; ids: number[] };
-const key = "folio:unfinished";
+const key = "feedreader:unfinished";
 // Keep ordinary requests small enough for a keepalive fetch during navigation.
 // A folder can also contain more than the API limit of 50,000 IDs.
 const chunk = 2000;

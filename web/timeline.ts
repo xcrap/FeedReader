@@ -12,7 +12,8 @@ export type Preferences = {
 function read<T>(key: string, fallback: T): T {
   try {
     return (
-      JSON.parse(localStorage.getItem("folio:" + key) || "null") ?? fallback
+      JSON.parse(localStorage.getItem("feedreader:" + key) || "null") ??
+      fallback
     );
   } catch {
     return fallback;
@@ -20,7 +21,7 @@ function read<T>(key: string, fallback: T): T {
 }
 function store(key: string, value: unknown) {
   try {
-    localStorage.setItem("folio:" + key, JSON.stringify(value));
+    localStorage.setItem("feedreader:" + key, JSON.stringify(value));
   } catch {
     // Browsers can disable site storage. Reading should still work.
   }

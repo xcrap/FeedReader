@@ -46,7 +46,7 @@ function setup(load: typeof fetchFeed) {
   function request(path: string, body: object, method = "POST") {
     return app.request("/api/feeds" + path, {
       method,
-      headers: { origin, cookie: "__Host-folio-session=example" },
+      headers: { origin, cookie: "__Host-feedreader-session=example" },
       body: JSON.stringify(body),
     });
   }

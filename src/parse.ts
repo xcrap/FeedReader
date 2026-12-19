@@ -77,7 +77,7 @@ export function exportOpml(feeds: Subscription[]) {
       );
     return `<outline text="${escape(name)}">${nodes.join("")}</outline>`;
   });
-  return `<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>Folio subscriptions</title></head><body>${body.join("")}</body></opml>`;
+  return `<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>FeedReader subscriptions</title></head><body>${body.join("")}</body></opml>`;
 }
 
 export const photoLimit = 40;
@@ -122,11 +122,11 @@ export function articleHtml(html: string, base: string) {
       "a",
       "figure",
       "figcaption",
-      "folio-image",
+      "feedreader-image",
     ],
     allowedAttributes: {
       a: ["href", "target", "rel"],
-      "folio-image": ["data-url", "alt", "width", "height"],
+      "feedreader-image": ["data-url", "alt", "width", "height"],
     },
     allowedSchemes: ["http", "https"],
     transformTags: {
@@ -140,7 +140,7 @@ export function articleHtml(html: string, base: string) {
       }),
       // Only our image transform may create these inert placeholders. URLs
       // become authenticated local paths when a reader opens the article.
-      "folio-image": discard,
+      "feedreader-image": discard,
       img: (_, a) => {
         const width = pixels(a.width);
         const height = pixels(a.height);
@@ -164,7 +164,7 @@ export function articleHtml(html: string, base: string) {
           attribs.width = String(width);
           attribs.height = String(height);
         }
-        return { tagName: "folio-image", attribs };
+        return { tagName: "feedreader-image", attribs };
       },
     },
     exclusiveFilter: (frame) =>

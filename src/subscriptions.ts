@@ -137,10 +137,10 @@ function renameFolderState({ db }: Library, original: string, folder: string) {
   const table = db.query(
     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
   );
-  if (table.get("folio_rules")) {
+  if (table.get("feedreader_rules")) {
     db.query(
       `
-      UPDATE folio_rules SET filter=json_set(filter,'$.folder',?)
+      UPDATE feedreader_rules SET filter=json_set(filter,'$.folder',?)
       WHERE CASE WHEN json_valid(filter) THEN json_extract(filter,'$.folder') END = ?
     `,
     ).run(folder, original);

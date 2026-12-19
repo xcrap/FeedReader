@@ -11,7 +11,7 @@ const server = Bun.serve({
   fetch: app.fetch,
   idleTimeout: 60,
 });
-console.log("Folio listening on", server.url.origin);
+console.log("FeedReader listening on", server.url.origin);
 function refresh() {
   if (sync.busy()) return;
   const due = lib

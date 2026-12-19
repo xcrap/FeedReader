@@ -196,7 +196,7 @@ test("renaming moves exact folder state and filters without changing other views
   const { db } = lib;
   db.exec(`
     CREATE TABLE reader_state(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
-    CREATE TABLE folio_rules(id INTEGER PRIMARY KEY, filter TEXT NOT NULL);
+    CREATE TABLE feedreader_rules(id INTEGER PRIMARY KEY, filter TEXT NOT NULL);
   `);
   const folder = 'Arts "à" / How [to]';
   const position = (name: string, reverse = false) =>
@@ -213,14 +213,14 @@ test("renaming moves exact folder state and filters without changing other views
   state.run(position("Daily Brief"), '{"id":33}', 7);
   state.run("position:[invalid]", "{}", 8);
   const filter = { folder: "Daily", text: "Daily", state: "all", feed: id };
-  const add = db.query("INSERT INTO folio_rules(filter) VALUES(?)");
+  const add = db.query("INSERT INTO feedreader_rules(filter) VALUES(?)");
   add.run(JSON.stringify(filter));
   add.run(JSON.stringify({ ...filter, folder: "Daily Brief" }));
   add.run("invalid");
   const rules = () =>
     db
       .query<{ filter: string }, []>(
-        "SELECT filter FROM folio_rules ORDER BY id",
+        "SELECT filter FROM feedreader_rules ORDER BY id",
       )
       .all()
       .map((row) => row.filter);
@@ -265,9 +265,9 @@ test("folder rename rolls back the feed and filter changes if saving a position 
   const { db } = lib;
   db.exec(`
     CREATE TABLE reader_state(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
-    CREATE TABLE folio_rules(id INTEGER PRIMARY KEY, filter TEXT NOT NULL);
+    CREATE TABLE feedreader_rules(id INTEGER PRIMARY KEY, filter TEXT NOT NULL);
     INSERT INTO reader_state VALUES('position:["folder:Daily",true,false,0]','{}',1);
-    INSERT INTO folio_rules VALUES(1,'{"folder":"Daily"}');
+    INSERT INTO feedreader_rules VALUES(1,'{"folder":"Daily"}');
     CREATE TRIGGER reject_state BEFORE UPDATE ON reader_state BEGIN SELECT RAISE(ABORT,'test'); END;
   `);
   expect((await bulk("rename", [id, other], "Morning", "Daily")).status).toBe(
@@ -275,7 +275,7 @@ test("folder rename rolls back the feed and filter changes if saving a position 
   );
   expect(lib.feed(id)?.folder).toBe("Daily");
   expect(lib.feed(other)?.folder).toBe("Daily");
-  expect(db.query("SELECT filter FROM folio_rules").get()).toEqual({
+  expect(db.query("SELECT filter FROM feedreader_rules").get()).toEqual({
     filter: '{"folder":"Daily"}',
   });
   db.close();
@@ -354,15 +354,16 @@ test("renaming a folder moves device preferences and reading positions and forge
   const from = 'Art "first"';
   const to = "Art / Second";
   const position = (name: string, reverse: boolean) =>
-    "folio:position:" + JSON.stringify(["folder:" + name, true, reverse, 0]);
+    "feedreader:position:" +
+    JSON.stringify(["folder:" + name, true, reverse, 0]);
   const data = new Map([
-    ["folio:folder:" + from, '{"layout":"grid"}'],
-    ["folio:view", JSON.stringify("folder:" + from)],
+    ["feedreader:folder:" + from, '{"layout":"grid"}'],
+    ["feedreader:view", JSON.stringify("folder:" + from)],
     [position(from, false), '{"id":7}'],
     [position(from, true), '{"id":9}'],
     [position(to, true), '{"id":1}'],
     [position(from + " other", false), '{"id":8}'],
-    ["folio:position:[invalid]", "{}"],
+    ["feedreader:position:[invalid]", "{}"],
   ]);
   const storage = {
     get length() {
@@ -379,11 +380,11 @@ test("renaming a folder moves device preferences and reading positions and forge
     clear: () => data.clear(),
   };
   renameLocalFolder(storage, { from, to });
-  expect(data.get("folio:folder:" + to)).toBe('{"layout":"grid"}');
-  expect(data.get("folio:view")).toBe(JSON.stringify("folder:" + to));
+  expect(data.get("feedreader:folder:" + to)).toBe('{"layout":"grid"}');
+  expect(data.get("feedreader:view")).toBe(JSON.stringify("folder:" + to));
   expect(data.get(position(to, false))).toBe('{"id":7}');
   expect(data.get(position(to, true))).toBe('{"id":9}');
   expect(data.get(position(from + " other", false))).toBe('{"id":8}');
   expect(data.has(position(from, true))).toBeFalse();
-  expect(data.has("folio:folder:" + from)).toBeFalse();
+  expect(data.has("feedreader:folder:" + from)).toBeFalse();
 });

@@ -52,7 +52,7 @@ export async function download(
           Host: url.hostname,
           Accept: "*/*",
           "Accept-Encoding": "identity",
-          "User-Agent": "Folio/1.0 (RSS reader)",
+          "User-Agent": "FeedReader/1.0 (RSS reader)",
         },
         agent: false,
         signal: AbortSignal.timeout(14000),

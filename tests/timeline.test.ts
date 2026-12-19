@@ -131,7 +131,7 @@ test("folder preferences persist separately, apply to child feeds and recover fr
     });
     expect(preferences("").unread).toBeFalse();
     storage.set(
-      "folio:folder:Travel",
+      "feedreader:folder:Travel",
       JSON.stringify({
         layout: "grid",
         unread: false,
@@ -165,7 +165,7 @@ test("folder preferences persist separately, apply to child feeds and recover fr
     expect(covers()[0]).toBe(imageUrl(items[20]!, "card"));
     savePreferences("Art", { ...prefs, layout: "grid" });
     storage.set(
-      'folio:position:["folder:Art",true,true,0]',
+      'feedreader:position:["folder:Art",true,true,0]',
       JSON.stringify({ id: 19, next: 18, top: 300 }),
     );
     expect(covers().slice(0, 4)).toEqual([
@@ -174,14 +174,14 @@ test("folder preferences persist separately, apply to child feeds and recover fr
       "/api/images/17?size=card&v=update",
       "/api/images/22?size=card&v=update",
     ]);
-    storage.set("folio:view", JSON.stringify("folder:Art"));
+    storage.set("feedreader:view", JSON.stringify("folder:Art"));
     expect(lastView(feeds)).toBe("folder:Art");
     expect(lastView([])).toBe("today");
-    storage.set("folio:view", JSON.stringify("smart:5"));
+    storage.set("feedreader:view", JSON.stringify("smart:5"));
     expect(lastView(feeds, [5])).toBe("smart:5");
     expect(lastView(feeds, [6])).toBe("today");
     storage.set(
-      "folio:folder:Art",
+      "feedreader:folder:Art",
       JSON.stringify({ ...prefs, layout: "masonry" }),
     );
     expect(preferences("Art").layout).toBe("grid5");
@@ -191,7 +191,7 @@ test("folder preferences persist separately, apply to child feeds and recover fr
       imageUrl(items[17]!, "card"),
       imageUrl(items[20]!, "card"),
     ]);
-    storage.set("folio:folder:Art", "invalid");
+    storage.set("feedreader:folder:Art", "invalid");
     expect(preferences("Art").autoRead).toBe(true);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);

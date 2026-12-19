@@ -12,8 +12,8 @@ type Write = (
   | { key: string; value: unknown }
   | { id: number; paragraph: number; full: boolean }
 ) & { updated: number };
-const prefix = "folio:outbox:";
-const progressKey = "folio:reading-progress";
+const prefix = "feedreader:outbox:";
+const progressKey = "feedreader:reading-progress";
 const pending = new Map<string, Promise<void>>();
 const changes = new Map<string, number>();
 let revision = 0;
@@ -135,7 +135,7 @@ export function previousSettings(storage: Storage) {
     const name = storage.key(i);
     if (
       !name ||
-      !/^folio:(folder:.+|position:\["(?:folder:|feed:|all"|saved"|history"))/.test(
+      !/^feedreader:(folder:.+|position:\["(?:folder:|feed:|all"|saved"|history"))/.test(
         name,
       )
     )
@@ -145,7 +145,7 @@ export function previousSettings(storage: Storage) {
       if (!raw || raw.length > 2400) continue;
       const value = JSON.parse(raw);
       if (value && typeof value === "object" && !Array.isArray(value))
-        values.push({ key: name.slice(6), value });
+        values.push({ key: name.slice("feedreader:".length), value });
     } catch {}
   }
   return values;
@@ -175,7 +175,7 @@ export async function fetchReading() {
   for (const { key, value } of state) {
     if (!local(key) && /^(view$|folder:|position:\[)/.test(key)) {
       try {
-        localStorage.setItem("folio:" + key, value);
+        localStorage.setItem("feedreader:" + key, value);
       } catch {}
     }
   }

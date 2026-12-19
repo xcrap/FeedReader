@@ -1,10 +1,11 @@
+import { previousNamespace } from "../src/legacy";
 import { api, type Action, type Article, type Feed } from "./common";
 import { imageUrl } from "./images";
 import { clearReadingCache } from "./sync";
 
-const downloads = "folio-downloads";
-const key = "folio:offline-actions";
-const entry = (id: number) => "/.folio/article/" + id;
+const downloads = "feedreader-downloads";
+const key = "feedreader:offline-actions";
+const entry = (id: number) => "/.feedreader/article/" + id;
 export type Account = {
   email: string;
   name?: string;
@@ -18,21 +19,24 @@ type DownloadBody = {
   embeddedCover: boolean;
   offlineFull: boolean;
 };
-export const logoutKey = "folio:signed-out";
+export const logoutKey = "feedreader:signed-out";
 export async function clearDownloads(signOut = true) {
   clearReadingCache();
   try {
     localStorage.removeItem(key);
-    sessionStorage.removeItem("folio:unfinished");
+    sessionStorage.removeItem("feedreader:unfinished");
     if (signOut) localStorage.setItem(logoutKey, String(Date.now()));
   } catch {}
-  if ("caches" in window) await caches.delete(downloads).catch(() => {});
+  if ("caches" in window) {
+    await caches.delete(downloads).catch(() => {});
+    await caches.delete(previousNamespace + "-downloads").catch(() => {});
+  }
 }
 export async function downloaded(user: Account) {
   const copies = new Map<number, Download>();
   if (!("caches" in window) || !(await caches.has(downloads))) return copies;
   const cache = await caches.open(downloads);
-  const previous = await (await cache.match("/.folio/account"))?.json();
+  const previous = await (await cache.match("/.feedreader/account"))?.json();
   if (!previous) return copies; // First download still running
   if (
     !user.email ||
@@ -45,7 +49,7 @@ export async function downloaded(user: Account) {
     return copies;
   }
   const entries = (await cache.keys()).filter((req) =>
-    new URL(req.url).pathname.startsWith("/.folio/article/"),
+    new URL(req.url).pathname.startsWith("/.feedreader/article/"),
   );
   await Promise.all(
     entries.map(async (req) => {
@@ -57,7 +61,7 @@ export async function downloaded(user: Account) {
 }
 export async function downloadBody(id: number): Promise<DownloadBody> {
   const cache = await caches.open(downloads);
-  const account = await (await cache.match("/.folio/account"))?.json();
+  const account = await (await cache.match("/.feedreader/account"))?.json();
   if (
     !account?.expires ||
     account.expires <= Date.now() ||
@@ -159,7 +163,7 @@ export async function toggleDownload(
     await cache.put(path, Response.json({ ...body, offlineFull: full }));
     if (full) await cache.put(path + "/full", Response.json(body));
     await cache.put(
-      "/.folio/account",
+      "/.feedreader/account",
       Response.json({
         name: user.name,
         email: user.email,
@@ -216,7 +220,7 @@ async function updateCopies(change: Change) {
       : await cache.keys();
   for (const key of entries) {
     const id = Number(
-      /^\/\.folio\/article\/(\d+)$/.exec(new URL(key.url).pathname)?.[1],
+      /^\/\.feedreader\/article\/(\d+)$/.exec(new URL(key.url).pathname)?.[1],
     );
     if (!ids.has(id)) continue;
     const copy = await (await cache.match(key))?.json();

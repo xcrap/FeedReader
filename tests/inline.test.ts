@@ -48,7 +48,7 @@ test("reader serves only the photos belonging to the authenticated article", asy
   lib.db
     .query("INSERT INTO sessions VALUES (?,?,?)")
     .run(digest("example"), Date.now() + 5000, email);
-  const headers = { cookie: "__Host-folio-session=example", origin };
+  const headers = { cookie: "__Host-feedreader-session=example", origin };
   const request = (path: string) => app.request(path, { headers });
   const result = await request("/api/articles/" + id);
   expect(result.status).toBe(200);
@@ -63,7 +63,7 @@ test("reader serves only the photos belonging to the authenticated article", asy
   expect($("figure").prev().text()).toBe("Before");
   expect($("figure").next().text()).toBe("After");
   expect($("figcaption").text()).toBe("North coast");
-  expect($("script, [onerror], [data-url], folio-image")).toHaveLength(0);
+  expect($("script, [onerror], [data-url], feedreader-image")).toHaveLength(0);
   expect(data.body).not.toContain(".example");
   expect($("figure img").attr("alt")).toBe('Snow & ice "><script>');
   expect($("figure img").attr("width")).toBe("600");
@@ -106,7 +106,7 @@ test("reader serves only the photos belonging to the authenticated article", asy
 
 test("image markup is bounded and ignores tiny or unsafe sources and fake placeholders", () => {
   const malformed = entry(`
-    <folio-image data-url="https://invalid.example/fake"></folio-image>
+    <feedreader-image data-url="https://invalid.example/fake"></feedreader-image>
     <img src="javascript:bad()"><img src="data:image/svg+xml,bad">
     <img src="https://user:pass@example.org/img"><img src="file:///tmp/image">
     <img src="/tracker.gif"><img src="visitor.png" height="1">
@@ -120,7 +120,7 @@ test("image markup is bounded and ignores tiny or unsafe sources and fake placeh
     /invalid|bad|tmp|pass|tracker|visitor|tiny|pixel\.gif/,
   );
   expect(malformed.body).toContain(feed.site + "winter/#details");
-  expect(malformed.body.match(/<folio-image /g)).toHaveLength(40);
+  expect(malformed.body.match(/<feedreader-image /g)).toHaveLength(40);
 });
 
 test("distinct cover photos and older text only entries remain available", () => {

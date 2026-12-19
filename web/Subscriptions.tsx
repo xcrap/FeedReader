@@ -23,22 +23,22 @@ export function renameLocalFolder(
   const newView = "folder:" + to;
   const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i));
   for (const key of keys) {
-    if (!key?.startsWith("folio:")) continue;
+    if (!key?.startsWith("feedreader:")) continue;
     const value = storage.getItem(key);
     if (value === null) continue;
     let destination: string;
-    if (key === "folio:" + oldView) destination = "folio:" + newView;
-    else if (key.startsWith("folio:position:[")) {
+    if (key === "feedreader:" + oldView) destination = "feedreader:" + newView;
+    else if (key.startsWith("feedreader:position:[")) {
       let parts;
       try {
-        parts = JSON.parse(key.slice("folio:position:".length));
+        parts = JSON.parse(key.slice("feedreader:position:".length));
       } catch {
         continue;
       }
       if (!Array.isArray(parts) || parts[0] !== oldView) continue;
       parts[0] = newView;
-      destination = "folio:position:" + JSON.stringify(parts);
-    } else if (key === "folio:view" && value === JSON.stringify(oldView)) {
+      destination = "feedreader:position:" + JSON.stringify(parts);
+    } else if (key === "feedreader:view" && value === JSON.stringify(oldView)) {
       storage.setItem(key, JSON.stringify(newView));
       continue;
     } else continue;

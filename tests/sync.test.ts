@@ -69,7 +69,7 @@ test("offline reconnect retries the latest paragraph before applying server resu
       });
     }) as unknown as typeof fetch;
     expect(await fetchReading()).toEqual([last]);
-    expect(data.has("folio:folder:Books")).toBeFalse();
+    expect(data.has("feedreader:folder:Books")).toBeFalse();
     ok = true;
     expect(await fetchReading()).toEqual([last]);
     expect(sent).toEqual([
@@ -80,7 +80,7 @@ test("offline reconnect retries the latest paragraph before applying server resu
         updated: expect.any(Number),
       },
     ]);
-    expect(data.get("folio:folder:Books")).toBe('{"reverse":true}');
+    expect(data.get("feedreader:folder:Books")).toBe('{"reverse":true}');
     expect([...data.keys()].some((k) => k.includes("outbox"))).toBeFalse();
     clearReadingCache();
     expect(cachedProgress()).toEqual([]);
@@ -92,7 +92,7 @@ test("folder rename cancels queued writes only for the exact old name", () =>
     syncSetting('position:["folder:Art",true,false,0]', { top: 12 });
     syncSetting("folder:Art books", { layout: "grid" });
     forgetFolderWrites("Art");
-    expect([...data.keys()]).toEqual(["folio:outbox:folder:Art books"]);
+    expect([...data.keys()]).toEqual(["feedreader:outbox:folder:Art books"]);
     network.onLine = true;
     const sent: string[] = [];
     globalThis.fetch = (async (_: unknown, init: RequestInit) => {

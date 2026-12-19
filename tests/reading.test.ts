@@ -32,7 +32,7 @@ function library() {
   lib.db
     .query("INSERT INTO sessions VALUES (?,?,?)")
     .run(digest("example"), expires, email);
-  const headers = { cookie: "__Host-folio-session=example", origin };
+  const headers = { cookie: "__Host-feedreader-session=example", origin };
   const request = (path: string, method = "GET", input?: unknown) =>
     app.request("/api/" + path, {
       method,
@@ -60,7 +60,7 @@ test("all private reading routes require a live session and mutations require th
       await app.request("/api/reading", {
         method: "PUT",
         headers: {
-          cookie: "__Host-folio-session=example",
+          cookie: "__Host-feedreader-session=example",
           origin: "https://other.example.org",
         },
       })
@@ -76,10 +76,10 @@ test("reader settings and paragraph sync preserve server changes during browser 
   const key = "folder:Design";
   const view = 'position:["folder:Design",true,false,0]';
   const old = new Map([
-    ["folio:" + key, '{"layout":"list"}'],
-    ["folio:" + view, '{"id":7,"top":67}'],
-    ["folio:unfinished", "{}"],
-    ["folio:folder:Broken", "{"],
+    ["feedreader:" + key, '{"layout":"list"}'],
+    ["feedreader:" + view, '{"id":7,"top":67}'],
+    ["feedreader:unfinished", "{}"],
+    ["feedreader:folder:Broken", "{"],
   ]);
   const initial = previousSettings({
     length: old.size,

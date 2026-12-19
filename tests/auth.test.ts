@@ -108,7 +108,7 @@ describe("Google sign in", () => {
     expect(response.headers.get("location")).toBe("/");
     const header = response.headers
       .getSetCookie()
-      .find((s) => s.startsWith("__Host-folio-session="))!;
+      .find((s) => s.startsWith("__Host-feedreader-session="))!;
     for (const attr of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"])
       expect(header).toContain(attr);
     const headers = { cookie: header.split(";")[0]!, origin };
@@ -136,7 +136,7 @@ describe("Google sign in", () => {
       const response = await finish();
       const session = response.headers
         .getSetCookie()
-        .find((s) => s.startsWith("__Host-folio-session="))!;
+        .find((s) => s.startsWith("__Host-feedreader-session="))!;
       expect(session).toContain("Max-Age=604800");
       const headers = { cookie: session.split(";")[0]! };
       const expiry = start + 604800000;

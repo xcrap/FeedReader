@@ -130,7 +130,7 @@ export function reader(
   });
   app.get("/api/export", (c) => {
     c.header("Cache-Control", "private, no-store");
-    c.header("Content-Disposition", 'attachment; filename="folio.opml"');
+    c.header("Content-Disposition", 'attachment; filename="FeedReader.opml"');
     c.header("Content-Type", "application/xml; charset=utf-8");
     return c.body(exportOpml(lib.feeds()));
   });

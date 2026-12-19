@@ -38,7 +38,7 @@ test("a public posts endpoint keeps only published articles and sanitizes their 
     guid: post.link,
     image: "https://example.org/cover.jpg",
   });
-  expect(data.items[0]?.body).toContain("folio-image");
+  expect(data.items[0]?.body).toContain("feedreader-image");
   expect(data.items[0]?.body).not.toMatch(/<img|script|onclick|bad\(/);
 });
 test("unrelated JSON and failed post responses cannot replace a feed", () => {

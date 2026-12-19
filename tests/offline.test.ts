@@ -11,7 +11,7 @@ import type { Article, Feed } from "../web/common";
 test("offline actions survive a failed reconnect and a concurrent poll does not double send", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const real = globalThis.fetch;
-  const key = "folio:offline-actions";
+  const key = "feedreader:offline-actions";
   const queue = (["open", "save", "unread"] as const).map((action) => ({
     ids: [1],
     action,
@@ -91,8 +91,8 @@ test("the downloaded version retains its title and cover and uses current read s
 test("downloads honor expiry, local removal and the previously saved article version", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "caches");
   const records = new Map<string, unknown>([
-    ["/.folio/account", { expires: Date.now() + 10000 }],
-    ["/.folio/article/1", {}],
+    ["/.feedreader/account", { expires: Date.now() + 10000 }],
+    ["/.feedreader/article/1", {}],
     ["/api/articles/1", { body: "Full text", embeddedCover: false }],
     ["/api/articles/1/full", {}],
   ]);
@@ -114,10 +114,10 @@ test("downloads honor expiry, local removal and the previously saved article ver
       body: "Summary",
       offlineFull: false,
     });
-    records.delete("/.folio/article/1");
+    records.delete("/.feedreader/article/1");
     await expect(downloadBody(1)).rejects.toThrow("unavailable");
-    records.set("/.folio/article/1", {});
-    records.set("/.folio/account", { expires: Date.now() - 1 });
+    records.set("/.feedreader/article/1", {});
+    records.set("/.feedreader/account", { expires: Date.now() - 1 });
     await expect(downloadBody(1)).rejects.toThrow("unavailable");
   } finally {
     if (original) Object.defineProperty(globalThis, "caches", original);

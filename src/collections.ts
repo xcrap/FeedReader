@@ -1,3 +1,4 @@
+import { previousNamespace } from "./legacy";
 import { Hono } from "hono";
 import { load } from "cheerio";
 import type { Library } from "./db";
@@ -157,57 +158,85 @@ export function collectionRoutes(lib: Library) {
   // The importer may write through another connection. SQLite triggers only
   // enqueue changed content. Plain text indexing runs here on demand.
   db.transaction(() => {
+    // Keep saved rules and replace only the derived index. Converting the
+    // internal image element preserves inline photos in older articles.
+    const old = previousNamespace;
+    const table = db.query(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+    );
+    const upgradeImages = !table.get("feedreader_rules");
+    if (table.get(old + "_rules")) {
+      db.exec(`
+        ALTER TABLE ${old}_rules RENAME TO feedreader_rules;
+        DROP TRIGGER IF EXISTS ${old}_search_insert;
+        DROP TRIGGER IF EXISTS ${old}_search_update;
+        DROP TRIGGER IF EXISTS ${old}_search_delete;
+        DROP TRIGGER IF EXISTS ${old}_full_insert;
+        DROP TRIGGER IF EXISTS ${old}_full_update;
+        DROP TRIGGER IF EXISTS ${old}_full_delete;
+        DROP TABLE IF EXISTS ${old}_search;
+        DROP TABLE IF EXISTS ${old}_search_dirty;
+      `);
+    }
+    if (upgradeImages) {
+      for (const source of full ? ["articles", "full_stories"] : ["articles"])
+        db.exec(`UPDATE ${source} SET body=replace(replace(body,
+          '<${old}-image ', '<feedreader-image '), '</${old}-image>', '</feedreader-image>')
+          WHERE instr(body,'<${old}-image ')>0`);
+    }
     const indexed = db
       .query(
-        "SELECT 1 FROM pragma_table_info('folio_search') WHERE name='full_body'",
+        "SELECT 1 FROM pragma_table_info('feedreader_search') WHERE name='full_body'",
       )
       .get();
     // The old derived index concatenated feed and extracted bodies. A
     // phrase could match across the two versions. Reindex on first search.
-    if (!indexed) db.exec("DROP TABLE IF EXISTS folio_search");
+    if (!indexed) db.exec("DROP TABLE IF EXISTS feedreader_search");
     db.exec(`
-      CREATE TABLE IF NOT EXISTS folio_rules(
+      CREATE TABLE IF NOT EXISTS feedreader_rules(
         id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1, filter TEXT NOT NULL
       );
-      CREATE VIRTUAL TABLE IF NOT EXISTS folio_search USING fts5(
+      CREATE VIRTUAL TABLE IF NOT EXISTS feedreader_search USING fts5(
         title, snippet, body, full_body, tokenize='unicode61 remove_diacritics 2'
       );
-      CREATE TABLE IF NOT EXISTS folio_search_dirty(id INTEGER PRIMARY KEY);
-      CREATE TRIGGER IF NOT EXISTS folio_search_insert AFTER INSERT ON articles BEGIN
-        INSERT INTO folio_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
+      CREATE TABLE IF NOT EXISTS feedreader_search_dirty(id INTEGER PRIMARY KEY);
+      CREATE TRIGGER IF NOT EXISTS feedreader_search_insert AFTER INSERT ON articles BEGIN
+        INSERT INTO feedreader_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
       END;
-      CREATE TRIGGER IF NOT EXISTS folio_search_update AFTER UPDATE OF title,snippet,body,link ON articles
+      CREATE TRIGGER IF NOT EXISTS feedreader_search_update AFTER UPDATE OF title,snippet,body,link ON articles
       WHEN old.title IS NOT new.title OR old.snippet IS NOT new.snippet OR old.body IS NOT new.body OR old.link IS NOT new.link BEGIN
-        INSERT INTO folio_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
+        INSERT INTO feedreader_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
       END;
-      CREATE TRIGGER IF NOT EXISTS folio_search_delete AFTER DELETE ON articles BEGIN
-        DELETE FROM folio_search WHERE rowid=old.id;
-        DELETE FROM folio_search_dirty WHERE id=old.id;
+      CREATE TRIGGER IF NOT EXISTS feedreader_search_delete AFTER DELETE ON articles BEGIN
+        DELETE FROM feedreader_search WHERE rowid=old.id;
+        DELETE FROM feedreader_search_dirty WHERE id=old.id;
       END;
     `);
     if (!indexed)
       db.exec(
-        "INSERT OR IGNORE INTO folio_search_dirty SELECT id FROM articles",
+        "INSERT OR IGNORE INTO feedreader_search_dirty SELECT id FROM articles",
       );
     if (full) {
       if (
         !db
-          .query("SELECT 1 FROM sqlite_master WHERE name='folio_full_insert'")
+          .query(
+            "SELECT 1 FROM sqlite_master WHERE name='feedreader_full_insert'",
+          )
           .get()
       )
         db.exec(
-          "INSERT OR IGNORE INTO folio_search_dirty SELECT id FROM full_stories",
+          "INSERT OR IGNORE INTO feedreader_search_dirty SELECT id FROM full_stories",
         );
       db.exec(`
-        CREATE TRIGGER IF NOT EXISTS folio_full_insert AFTER INSERT ON full_stories BEGIN
-          INSERT INTO folio_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
+        CREATE TRIGGER IF NOT EXISTS feedreader_full_insert AFTER INSERT ON full_stories BEGIN
+          INSERT INTO feedreader_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
         END;
-        CREATE TRIGGER IF NOT EXISTS folio_full_update AFTER UPDATE ON full_stories BEGIN
-          INSERT INTO folio_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
+        CREATE TRIGGER IF NOT EXISTS feedreader_full_update AFTER UPDATE ON full_stories BEGIN
+          INSERT INTO feedreader_search_dirty VALUES(new.id) ON CONFLICT(id) DO NOTHING;
         END;
-        CREATE TRIGGER IF NOT EXISTS folio_full_delete AFTER DELETE ON full_stories BEGIN
-          INSERT INTO folio_search_dirty SELECT id FROM articles WHERE id=old.id ON CONFLICT(id) DO NOTHING;
+        CREATE TRIGGER IF NOT EXISTS feedreader_full_delete AFTER DELETE ON full_stories BEGIN
+          INSERT INTO feedreader_search_dirty SELECT id FROM articles WHERE id=old.id ON CONFLICT(id) DO NOTHING;
         END;
       `);
     }
@@ -223,13 +252,13 @@ export function collectionRoutes(lib: Library) {
     []
   >(
     full
-      ? "SELECT a.id,a.title,a.snippet,a.body,COALESCE(f.body,'') AS full_body FROM folio_search_dirty d JOIN articles a ON a.id=d.id LEFT JOIN full_stories f ON f.id=a.id AND f.link=a.link LIMIT 100"
-      : "SELECT a.id,a.title,a.snippet,a.body,'' AS full_body FROM folio_search_dirty d JOIN articles a ON a.id=d.id LIMIT 100",
+      ? "SELECT a.id,a.title,a.snippet,a.body,COALESCE(f.body,'') AS full_body FROM feedreader_search_dirty d JOIN articles a ON a.id=d.id LEFT JOIN full_stories f ON f.id=a.id AND f.link=a.link LIMIT 100"
+      : "SELECT a.id,a.title,a.snippet,a.body,'' AS full_body FROM feedreader_search_dirty d JOIN articles a ON a.id=d.id LIMIT 100",
   );
   const put = db.prepare(
-    "INSERT OR REPLACE INTO folio_search(rowid,title,snippet,body,full_body) VALUES(?,?,?,?,?)",
+    "INSERT OR REPLACE INTO feedreader_search(rowid,title,snippet,body,full_body) VALUES(?,?,?,?,?)",
   );
-  const clear = db.prepare("DELETE FROM folio_search_dirty WHERE id=?");
+  const clear = db.prepare("DELETE FROM feedreader_search_dirty WHERE id=?");
   const indexBatch = db.transaction(() => {
     const rows = batch.all();
     for (const a of rows) {
@@ -262,7 +291,7 @@ export function collectionRoutes(lib: Library) {
         indexing = undefined;
       }));
       add(
-        "a.id IN (SELECT rowid FROM folio_search WHERE folio_search MATCH ?)",
+        "a.id IN (SELECT rowid FROM feedreader_search WHERE feedreader_search MATCH ?)",
         expression(f),
       );
     }
@@ -315,7 +344,7 @@ export function collectionRoutes(lib: Library) {
           filter: string;
         },
         []
-      >("SELECT * FROM folio_rules ORDER BY name COLLATE NOCASE")
+      >("SELECT * FROM feedreader_rules ORDER BY name COLLATE NOCASE")
       .all();
     const rules: Rule[] = [];
     for (const row of saved) {
@@ -358,7 +387,7 @@ export function collectionRoutes(lib: Library) {
     if (input.id !== undefined) {
       if (!Number.isSafeInteger(input.id)) return c.notFound();
       const result = db
-        .query("UPDATE folio_rules SET name=?,kind=?,filter=? WHERE id=?")
+        .query("UPDATE feedreader_rules SET name=?,kind=?,filter=? WHERE id=?")
         .run(...values, input.id);
       if (!result.changes) return c.notFound();
       return c.json({ id: input.id });
@@ -366,13 +395,13 @@ export function collectionRoutes(lib: Library) {
     if (
       db
         .query<{ count: number }, []>(
-          "SELECT COUNT(*) AS count FROM folio_rules",
+          "SELECT COUNT(*) AS count FROM feedreader_rules",
         )
         .get()!.count >= 100
     )
       return c.json({ error: "Remove a filter before saving another." }, 400);
     const result = db
-      .query("INSERT INTO folio_rules(name,kind,filter) VALUES(?,?,?)")
+      .query("INSERT INTO feedreader_rules(name,kind,filter) VALUES(?,?,?)")
       .run(...values);
     return c.json({ id: Number(result.lastInsertRowid) });
   });
@@ -384,7 +413,7 @@ export function collectionRoutes(lib: Library) {
     if (
       !Number.isSafeInteger(id) ||
       !db
-        .query("UPDATE folio_rules SET enabled=? WHERE id=?")
+        .query("UPDATE feedreader_rules SET enabled=? WHERE id=?")
         .run(Number(input.enabled), id).changes
     )
       return c.notFound();
@@ -394,7 +423,7 @@ export function collectionRoutes(lib: Library) {
     const id = Number(c.req.param("id"));
     if (
       !Number.isSafeInteger(id) ||
-      !db.query("DELETE FROM folio_rules WHERE id=?").run(id).changes
+      !db.query("DELETE FROM feedreader_rules WHERE id=?").run(id).changes
     )
       return c.notFound();
     return c.json({ ok: true });

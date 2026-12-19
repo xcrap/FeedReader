@@ -167,7 +167,7 @@ test("undated feeds include both ends within the retention limit", () => {
 });
 
 test("legacy data and the ID sequence survive migration, refresh and reopening", () => {
-  const dir = mkdtempSync(join(tmpdir(), "folio-identity-"));
+  const dir = mkdtempSync(join(tmpdir(), "feedreader-identity-"));
   const path = join(dir, "legacy.sqlite");
   try {
     const old = new Database(path);

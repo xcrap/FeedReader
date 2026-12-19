@@ -1,3 +1,4 @@
+import { previousNamespace } from "./legacy";
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import * as oidc from "openid-client";
@@ -43,7 +44,9 @@ export function auth(
     sameSite: "Lax" as const,
     path: "/",
   };
-  const prefix = secure ? "__Host-folio-" : "folio-";
+  const prefix = secure ? "__Host-feedreader-" : "feedreader-";
+  const previousSession =
+    (secure ? "__Host-" : "") + previousNamespace + "-session";
   const session = prefix + "session",
     stateKey = prefix + "state";
   const flows = new Map<
@@ -74,13 +77,20 @@ export function auth(
       }));
   }
   function sessionExpiry(c: Context) {
-    const token = getCookie(c, session);
+    const current = getCookie(c, session);
+    const token = current ?? getCookie(c, previousSession);
     if (!token) return;
-    return lib.db
+    const expires = lib.db
       .query<{ expires: number }, [string, string, number]>(
         "SELECT expires FROM sessions WHERE hash=? AND identity=? AND expires>?",
       )
       .get(digest(token), email, Date.now())?.expires;
+    // Keep the original deadline. A name change must not extend a session.
+    if (!current && expires) {
+      setCookie(c, session, token, { ...options, expires: new Date(expires) });
+      deleteCookie(c, previousSession, options);
+    }
+    return expires;
   }
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "private, no-store");
@@ -147,10 +157,15 @@ export function auth(
         seconds = 7 * 86400;
       lib.db
         .query("DELETE FROM sessions WHERE expires<=? OR hash=?")
-        .run(Date.now(), digest(getCookie(c, session) || ""));
+        .run(
+          Date.now(),
+          digest(getCookie(c, session) || getCookie(c, previousSession) || ""),
+        );
       lib.db
         .query("INSERT INTO sessions VALUES (?,?,?)")
         .run(digest(token), Date.now() + seconds * 1000, email);
+      if (getCookie(c, previousSession))
+        deleteCookie(c, previousSession, options);
       setCookie(c, session, token, { ...options, maxAge: seconds });
       return c.redirect("/", 303);
     } catch {
@@ -164,8 +179,12 @@ export function auth(
   app.post("/api/logout", (c) => {
     lib.db
       .query("DELETE FROM sessions WHERE hash=?")
-      .run(digest(getCookie(c, session) || ""));
+      .run(
+        digest(getCookie(c, session) || getCookie(c, previousSession) || ""),
+      );
     deleteCookie(c, session, options);
+    if (getCookie(c, previousSession))
+      deleteCookie(c, previousSession, options);
     return c.json({ ok: true });
   });
   return app;

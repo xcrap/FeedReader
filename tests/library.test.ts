@@ -77,7 +77,7 @@ test("refresh preserves bookmarks and reading history and deduplicates entries",
   lib.db
     .query("INSERT INTO sessions VALUES (?,?,?)")
     .run(digest("example"), Date.now() + 5000, email);
-  const headers = { cookie: "__Host-folio-session=example", origin };
+  const headers = { cookie: "__Host-feedreader-session=example", origin };
   const action = (action: string) =>
     app.request("/api/articles", {
       method: "PATCH",
