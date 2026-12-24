@@ -115,3 +115,5 @@ bun audit
 ```
 
 Tests use temporary in memory databases and a simulated identity provider. No Google credentials or personal subscription files are needed. The browser suite requires Google Chrome and the compiled interface. It uses isolated desktop and mobile contexts, stops a temporary loopback server to exercise offline reading, and checks replay after reconnecting.
+
+The lockfile pins the HTML parser dependencies. The Bun patch restores the `isTag` export that Cheerio Select and CSS Select expect from `domutils`. Recheck whether the patch is needed when upgrading Cheerio.
