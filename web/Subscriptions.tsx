@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, ChevronRight, Pause, Play } from "lucide-react";
 import { api, type Feed } from "./common";
-import { forgetFolderWrites } from "./sync";
+import { finishFolderWrites, renameFolderWrites } from "./sync";
 
 export type FolderRename = { from: string; to: string };
 
@@ -79,6 +79,7 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
   }
   function apply(action: "move" | "rename" | "pause" | "resume") {
     void submit(async () => {
+      if (action === "rename") await finishFolderWrites(folder);
       const { count } = await api("subscriptions/bulk", "POST", {
         action,
         ids:
@@ -90,7 +91,7 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
       });
       if (action === "rename" && count) {
         const renamed = { from: folder, to: target.trim() };
-        forgetFolderWrites(folder);
+        renameFolderWrites(renamed.from, renamed.to);
         try {
           renameLocalFolder(localStorage, renamed);
         } catch {}

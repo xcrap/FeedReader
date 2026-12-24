@@ -34,6 +34,10 @@ import {
 type Panel = "add" | "settings" | Feed;
 type Preview = { title: string; titles: string[]; token: string };
 
+function originalFeed({ title, folder, url, addressVersion }: Feed) {
+  return { title, folder, url, addressVersion };
+}
+
 function lastSuccess(feed: Feed) {
   return feed.lastSuccess ? (
     <time
@@ -122,7 +126,7 @@ export default function Manage({
         }
         try {
           await api(path, "PATCH", {
-            original: { title: edit.title, folder: edit.folder, url: edit.url },
+            original: originalFeed(edit),
             title: fields.title,
             folder: fields.folder,
             ...(replacing && { url: address, preview: preview?.token }),
@@ -193,7 +197,7 @@ export default function Manage({
   }, [articles]);
   function activity(feed: Feed) {
     if (!feed.lastSuccess || feed.error) return null;
-    const date = latest.get(feed.id);
+    const date = feed.latestPublished ?? latest.get(feed.id);
     if (date && Date.now() - date < 90 * 86400000) return null;
     return (
       <span className="health-activity">
@@ -372,7 +376,15 @@ export default function Manage({
             disabled={busy}
             onClick={() =>
               submit(async () => {
-                await api("feeds/" + edit.id, "DELETE");
+                try {
+                  await api("feeds/" + edit.id, "DELETE", {
+                    original: originalFeed(edit),
+                  });
+                } catch (error) {
+                  show("settings");
+                  await reload();
+                  throw error;
+                }
                 changed();
                 notify("Feed removed");
               })

@@ -110,7 +110,8 @@ While running, FeedReader checks active feeds about every 15 minutes. Unavailabl
 bun run check
 bun test
 bun run build
+bun run test:browser
 bun audit
 ```
 
-Tests use temporary in memory databases and a simulated identity provider. No Google credentials or personal subscription files are needed.
+Tests use temporary in memory databases and a simulated identity provider. No Google credentials or personal subscription files are needed. The browser suite requires Google Chrome and the compiled interface. It uses isolated desktop and mobile contexts, stops a temporary loopback server to exercise offline reading, and checks replay after reconnecting.

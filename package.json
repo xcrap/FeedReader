@@ -6,6 +6,7 @@
     "dev": "bun --watch src/index.ts",
     "build": "bun tools/build.ts",
     "check": "tsc --noEmit",
+    "test:browser": "bun --no-env-file tests/browser.ts",
     "import": "bun tools/import.ts"
   },
   "dependencies": {
@@ -27,6 +28,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/sanitize-html": "^2.16.2",
+    "playwright": "1.65.1",
     "prettier": "^3.10.3",
     "typescript": "^7.1.2"
   },

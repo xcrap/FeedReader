@@ -3,7 +3,8 @@ import {
   cachedProgress,
   clearReadingCache,
   fetchReading,
-  forgetFolderWrites,
+  finishFolderWrites,
+  renameFolderWrites,
   saveProgress,
   syncSetting,
 } from "../web/sync";
@@ -85,24 +86,65 @@ test("offline reconnect retries the latest paragraph before applying server resu
     clearReadingCache();
     expect(cachedProgress()).toEqual([]);
   }));
-test("folder rename cancels queued writes only for the exact old name", () =>
+test("a rename waits for the current folder write and retains a failed position", () =>
+  browserFixture(async (data, network) => {
+    network.onLine = true;
+    const reply = Promise.withResolvers<Response>();
+    globalThis.fetch = (() => reply.promise) as unknown as typeof fetch;
+    syncSetting('position:["folder:Art",true,false,0]', { id: 45, top: 460 });
+    let finished = false;
+    const wait = finishFolderWrites("Art").then(() => {
+      finished = true;
+    });
+    await finishFolderWrites("Artist");
+    expect(finished).toBeFalse();
+    reply.resolve(new Response(null, { status: 503 }));
+    await wait;
+    renameFolderWrites("Art", "Design");
+    const entry = data.get(
+      'feedreader:outbox:position:["folder:Design",true,false,0]',
+    );
+    expect(JSON.parse(entry!)).toMatchObject({
+      key: 'position:["folder:Design",true,false,0]',
+      value: { id: 45, top: 460 },
+    });
+  }));
+test("folder rename preserves deferred settings, view and positions with their original times", () =>
   browserFixture(async (data, network) => {
     syncSetting("view", "folder:Art");
     syncSetting("folder:Art", { layout: "list" });
     syncSetting('position:["folder:Art",true,false,0]', { top: 12 });
     syncSetting("folder:Art books", { layout: "grid" });
-    forgetFolderWrites("Art");
-    expect([...data.keys()]).toEqual(["feedreader:outbox:folder:Art books"]);
+    const before = [...data.values()].map((s) => JSON.parse(s));
+    const to = 'New "Art"';
+    const destination = "folder:" + to;
+    const position =
+      "position:" + JSON.stringify([destination, true, false, 0]);
+    renameFolderWrites("Art", to);
+    expect(data.has("feedreader:outbox:folder:Art")).toBeFalse();
+    expect(data.has("feedreader:outbox:" + position)).toBeTrue();
     network.onLine = true;
-    const sent: string[] = [];
+    const sent: unknown[] = [];
     globalThis.fetch = (async (_: unknown, init: RequestInit) => {
-      if (init.method === "PUT") sent.push(JSON.parse(String(init.body)).key);
+      if (init.method === "PUT") sent.push(JSON.parse(String(init.body)));
       return Response.json({ state: [], progress: [] });
     }) as unknown as typeof fetch;
     syncSetting("folder:Old", { layout: "compact" });
-    forgetFolderWrites("Old");
+    renameFolderWrites("Old", "Modern");
     await fetchReading();
-    expect(sent).toEqual(["folder:Art books"]);
+    expect(sent).toHaveLength(5);
+    expect(sent).toContainEqual({ ...before[0], value: destination });
+    expect(sent).toContainEqual({ ...before[1], key: destination });
+    expect(sent).toContainEqual({ ...before[2], key: position });
+    expect(sent).toContainEqual(before[3]);
+    expect(sent).toContainEqual({
+      key: "folder:Modern",
+      value: { layout: "compact" },
+      updated: expect.any(Number),
+    });
+    expect(
+      [...data.keys()].some((k) => k.startsWith("feedreader:outbox:")),
+    ).toBeFalse();
   }));
 test("a poll cannot rewind a paragraph saved while its response was in flight", () =>
   browserFixture(async (_, network) => {

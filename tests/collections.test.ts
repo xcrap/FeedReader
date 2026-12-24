@@ -99,6 +99,62 @@ test("search includes archived stories and matches plain text, phrases and local
   lib.db.close();
 });
 
+test("search and mute rules never join words from adjacent paragraphs", async () => {
+  const { lib, id, search, post, get } = setup();
+  const source = rss.replace(
+    "<p>Açores by boat</p>",
+    "<p>We need more water</p><p>Front pages tell the story</p>",
+  );
+  lib.saveFeed(id, parseFeed(source, feed.url));
+  const filter = { ...blankFilter, text: "waterfront" };
+  await post({ name: "Coast", kind: "mute", filter });
+  expect(await search(filter)).toEqual([]);
+  expect((await get()).rules[0]?.ids).toEqual([]);
+  expect(await search({ text: "water front" })).toHaveLength(1);
+  lib.saveFeed(
+    id,
+    parseFeed(source.replace("</p><p>Front", "<em>front</em>"), feed.url),
+  );
+  expect((await get()).rules[0]?.ids).toHaveLength(1);
+  lib.db.close();
+});
+
+test("existing indexes repair joined snippets without changing publisher descriptions or reading history", async () => {
+  const lib = openLibrary(":memory:");
+  const [id] = lib.subscribe([feed]);
+  lib.saveFeed(id, parseFeed(rss, feed.url));
+  lib.db.exec(`
+    UPDATE articles SET body='<p>More water</p><p>Front pages</p>',saved=14,opened=15,seen=1,
+      snippet=CASE WHEN title='Photography' THEN 'Custom description' ELSE 'More waterFront pages' END;
+    CREATE VIRTUAL TABLE feedreader_search USING fts5(title,snippet,body,full_body);
+    INSERT INTO feedreader_search(rowid,title,snippet,body,full_body)
+      SELECT id,title,snippet,' More water  Front pages ','' FROM articles;
+  `);
+  const before = lib.articles();
+  const routes = collectionRoutes(lib);
+  const search = async (text: string) => {
+    const response = await routes.request("/api/collections/search", {
+      method: "POST",
+      body: JSON.stringify({ ...blankFilter, text }),
+    });
+    return (await response.json()).ids;
+  };
+  expect(await search("waterfront")).toEqual([]);
+  expect(await search("custom description")).toHaveLength(1);
+  expect(lib.articles()).toEqual(
+    before.map((a) =>
+      a.title === "Photography"
+        ? a
+        : { ...a, snippet: "More water Front pages" },
+    ),
+  );
+  collectionRoutes(lib);
+  expect(lib.db.query("SELECT * FROM feedreader_search_dirty").all()).toEqual(
+    [],
+  );
+  lib.db.close();
+});
+
 test("full text indexing handles imports, edits, removal and cached article changes", async () => {
   const { lib, id, search } = setup(true);
   const article = lib.articles()[0]!;

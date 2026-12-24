@@ -6,6 +6,39 @@ import { mediaStore } from "../src/media";
 import { readingRoutes } from "../src/reading";
 import { digest } from "../src/auth";
 import { previousSettings } from "../web/sync";
+import { prosePositions } from "../web/ReaderBody";
+
+test("plain text resumes at the same place after reopening or reflowing", () => {
+  let bounds = { top: 320, bottom: 8000 };
+  const prose = {
+    children: [],
+    getBoundingClientRect: () => bounds,
+  };
+  const reader = prosePositions(prose);
+  expect(reader.at(14)).toBe(0);
+  expect(reader.at(8000)).toBe(0);
+  const saved = reader.at(1570);
+  expect(saved).toBeGreaterThan(0);
+  expect(saved).toBeLessThanOrEqual(100000);
+  expect(prosePositions(prose).top(saved)).toBeCloseTo(1570, 0);
+  bounds = { top: 110, bottom: 3950 };
+  expect(reader.top(saved)).toBeCloseTo(735, 0);
+  expect(reader.top(0)).toBeUndefined();
+  expect(reader.top(100001)).toBeUndefined();
+  const formatted = prosePositions({
+    ...prose,
+    children: [
+      prose,
+      { getBoundingClientRect: () => ({ top: 4000, bottom: 4400 }) },
+    ],
+  });
+  expect(formatted.at(4010)).toBe(2);
+  expect(formatted.top(2)).toBe(4000);
+  expect(formatted.top(3)).toBeUndefined();
+  // A refresh can change plain text into paragraphs, or the reverse.
+  expect(formatted.top(saved)).toBeUndefined();
+  expect(reader.top(2)).toBeUndefined();
+});
 
 const email = "reader@example.org",
   origin = "https://reader.example.org";

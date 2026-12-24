@@ -6,6 +6,8 @@ export type Feed = Subscription & {
   id: number;
   checked: number;
   lastSuccess: number;
+  addressVersion?: number;
+  latestPublished?: number | null;
   paused?: number;
   error: string;
 };
@@ -54,6 +56,14 @@ function migrate(db: Database) {
     }
     if (!column.get("feeds", "paused"))
       db.exec("ALTER TABLE feeds ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
+    if (!column.get("feeds", "addressVersion"))
+      db.exec(
+        "ALTER TABLE feeds ADD COLUMN addressVersion INTEGER NOT NULL DEFAULT 0",
+      );
+    // NULL means this subscription has not been checked since migration.
+    // A successful check with no entries is recorded as zero.
+    if (!column.get("feeds", "latestPublished"))
+      db.exec("ALTER TABLE feeds ADD COLUMN latestPublished INTEGER");
 
     // SQLite cannot remove the old UNIQUE(feedId,link) constraint in place.
     // Keep every original row, including any preexisting tracking duplicates.
@@ -85,6 +95,15 @@ function migrate(db: Database) {
       CREATE UNIQUE INDEX IF NOT EXISTS by_guid ON articles(feedId,guidHost,guid) WHERE guid<>'';
       CREATE INDEX IF NOT EXISTS by_link ON articles(feedId,canonical);
     `);
+    if (!column.get("articles", "sharedLink")) {
+      db.exec(`
+        ALTER TABLE articles ADD COLUMN sharedLink INTEGER NOT NULL DEFAULT 0;
+        UPDATE articles SET sharedLink=1 WHERE (feedId,canonical) IN (
+          SELECT feedId,canonical FROM articles WHERE canonical<>''
+          GROUP BY feedId,canonical HAVING count(*)>1
+        );
+      `);
+    }
   }).immediate();
 }
 
@@ -124,24 +143,27 @@ export function openLibrary(filename = "data/library.sqlite") {
     }
     return ids;
   });
-  const byGuid = db.query<{ id: number }, [number, string, string]>(
-    "SELECT id FROM articles WHERE feedId=? AND guidHost=? AND guid=? AND guid<>''",
+  type StoredStory = Pick<Article, "id" | "published">;
+  const byGuid = db.query<StoredStory, [number, string, string]>(
+    "SELECT id,published FROM articles WHERE feedId=? AND guidHost=? AND guid=? AND guid<>''",
   );
   // A known identifier wins, even when the permalink changes. A link can
   // match if either record lacks an ID, never if two known IDs disagree.
+  // Require the title as well if a link is shared now, was shared in the
+  // library, or the same local ID belongs to an earlier subscription.
   const byLink = db.query<
-    { id: number },
-    [number, string, string, string, string, number]
+    StoredStory,
+    [number, string, string, string, string, number, string]
   >(`
-    SELECT id FROM articles WHERE feedId=?1 AND canonical=?2
+    SELECT id,published FROM articles WHERE feedId=?1 AND canonical=?2
       AND (?3='' OR COALESCE(guid,'')='' OR guid=?3)
-      AND (?6=0 OR title=?4)
+      AND (title=?4 OR (?6=0 AND sharedLink=0 AND (guidHost='' OR guidHost=?7)))
     ORDER BY title=?4 DESC,link=?5 DESC,saved DESC,opened DESC,seen DESC,id LIMIT 1
   `);
   // Only legacy rows have NULL guid. Their fragments were discarded, so
   // require a matching title before restoring an anchor on the first sync.
-  const byLegacyAnchor = db.query<{ id: number }, [number, string, string]>(
-    "SELECT id FROM articles WHERE feedId=? AND canonical=? AND guid IS NULL AND title=? LIMIT 1",
+  const byLegacyAnchor = db.query<StoredStory, [number, string, string]>(
+    "SELECT id,published FROM articles WHERE feedId=? AND canonical=? AND guid IS NULL AND title=? LIMIT 1",
   );
   const put = db.prepare(`
     INSERT INTO articles(id,feedId,guid,guidHost,canonical,title,link,published,image,snippet,body)
@@ -149,6 +171,8 @@ export function openLibrary(filename = "data/library.sqlite") {
     ON CONFLICT(id) DO UPDATE SET
       guid=COALESCE(NULLIF(excluded.guid,''),articles.guid,''),
       guidHost=CASE WHEN excluded.guid='' THEN articles.guidHost ELSE excluded.guidHost END,
+      sharedLink=CASE WHEN excluded.canonical<>'' AND excluded.canonical<>articles.canonical
+        THEN 0 ELSE articles.sharedLink END,
       canonical=COALESCE(NULLIF(excluded.canonical,''),articles.canonical),
       link=COALESCE(NULLIF(excluded.link,''),articles.link),title=excluded.title,
       snippet=COALESCE(NULLIF(excluded.snippet,''),articles.snippet),
@@ -156,13 +180,18 @@ export function openLibrary(filename = "data/library.sqlite") {
       image=COALESCE(NULLIF(excluded.image,''),articles.image)
   `);
   const saveFeed = db.transaction(
-    (id: number, f: ReturnType<typeof parseFeed>) => {
-      if (!feed(id)) return;
+    (id: number, f: ReturnType<typeof parseFeed>, { refresh = false } = {}) => {
+      const current = feed(id);
+      if (!current) return;
       const now = Date.now();
-      db.query(
-        "UPDATE feeds SET site=?,checked=?,lastSuccess=?,error='',url=? WHERE id=?",
-      ).run(f.site, now, now, f.url, id);
+      // Only a replacement starts a new namespace. Keep local IDs stable
+      // through automatic redirects, and keep the original keys on upgrade.
+      const version =
+        (current.addressVersion ?? 0) +
+        Number(!refresh && f.url !== current.url);
       const host = new URL(f.url).hostname;
+      const scope = version ? host + "#" + version : host;
+      let latestPublished = 0;
       // When several stories share a URL, only the matching title may
       // inherit a record without a GUID, regardless of the feed's order.
       const identities = new Map<string, Set<string>>();
@@ -178,17 +207,29 @@ export function openLibrary(filename = "data/library.sqlite") {
       });
       for (const { a, guid, canonical } of items.reverse()) {
         // A replacement publisher may reuse a previous feed's local IDs.
-        const guidHost = guid && !/^[a-z][a-z0-9+.-]*:/i.test(guid) ? host : "";
+        const guidHost =
+          guid && !/^[a-z][a-z0-9+.-]*:/i.test(guid) ? scope : "";
         const shared = (identities.get(canonical)?.size ?? 0) > 1;
         const fragment = canonical.indexOf("#");
         const prior =
           (guid ? byGuid.get(id, guidHost, guid) : null) ??
           (canonical
-            ? byLink.get(id, canonical, guid, a.title, a.link, Number(shared))
+            ? byLink.get(
+                id,
+                canonical,
+                guid,
+                a.title,
+                a.link,
+                Number(shared),
+                scope,
+              )
             : null) ??
           (fragment >= 0
             ? byLegacyAnchor.get(id, canonical.slice(0, fragment), a.title)
             : null);
+        // Undated articles retain their original first-seen date on refresh.
+        const published = a.published || prior?.published || now;
+        latestPublished = Math.max(latestPublished, published);
         put.run(
           prior?.id ?? null,
           id,
@@ -197,12 +238,23 @@ export function openLibrary(filename = "data/library.sqlite") {
           canonical,
           a.title,
           a.link,
-          a.published || now,
+          published,
           a.image,
           a.snippet,
           a.body,
         );
       }
+      db.query(
+        "UPDATE feeds SET site=?,checked=?,lastSuccess=?,error='',url=?,addressVersion=?,latestPublished=? WHERE id=?",
+      ).run(f.site, now, now, f.url, version, latestPublished, id);
+      // Remember ambiguity on the surviving rows before the retention limit
+      // removes a sibling. This also catches distinct IDs from separate checks.
+      db.query(
+        `UPDATE articles SET sharedLink=1 WHERE feedId=?1 AND sharedLink=0 AND canonical IN (
+          SELECT canonical FROM articles WHERE feedId=?1 AND canonical<>''
+          GROUP BY canonical HAVING count(*)>1
+        )`,
+      ).run(id);
       db.query(
         `DELETE FROM articles WHERE feedId=? AND saved=0 AND opened=0 AND id NOT IN
       (SELECT id FROM articles WHERE feedId=? ORDER BY published DESC,id DESC LIMIT ?)`,

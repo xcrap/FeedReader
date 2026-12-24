@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { reader } from "../src/app";
 import { digest } from "../src/auth";
-import { openLibrary } from "../src/db";
+import { openLibrary, type Feed, type Library } from "../src/db";
 import { parseFeed, type fetchFeed } from "../src/parse";
 import { feedFailure } from "../src/sync";
 
@@ -54,6 +54,28 @@ function setup(load: typeof fetchFeed) {
     request("/" + id, { ...source, ...body }, "PATCH");
   const preview = (url = next) => request("/" + id + "/preview", { url });
   return { lib, id, sync, request, patch, preview };
+}
+
+async function renderManage(lib: Library) {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { default: Manage } = await import("../web/Manage");
+  const empty = () => {};
+  return (panel: "settings" | Feed = "settings") =>
+    renderToStaticMarkup(
+      createElement(Manage, {
+        panel,
+        feeds: lib.feeds(),
+        articles: lib.articles().map((a) => ({ ...a, image: !!a.image })),
+        syncing: false,
+        email: "reader@example.org",
+        folder: source.folder,
+        reload: empty,
+        close: empty,
+        changed: empty,
+        notify: empty,
+      }),
+    );
 }
 
 test("unavailable subscriptions can be renamed and moved without a network request", async () => {
@@ -125,6 +147,93 @@ test("an address claimed after preview leaves the old subscription intact", asyn
   expect((await patch({ url: next, preview: result.token })).status).toBe(409);
   expect((await preview()).status).toBe(409);
   expect(lib.feed(id)?.url).toBe(source.url);
+  lib.db.close();
+});
+
+test("removal requires current subscription details and rejects a replaced feed", async () => {
+  const { lib, id, patch, preview, request } = setup(async (url) =>
+    fixture(url, ["Replacement"]),
+  );
+  lib.saveFeed(id, fixture(source.url, ["Original"]));
+  const original = lib.feed(id)!;
+  const remove = (body: object) => request("/" + id, body, "DELETE");
+  expect((await remove({})).status).toBe(400);
+  expect((await remove({ original: { url: original.url } })).status).toBe(400);
+  for (const field of ["title", "folder", "url"]) {
+    expect(
+      (await remove({ original: { ...original, [field]: "Stale" } })).status,
+    ).toBe(409);
+  }
+  const { token } = (await (await preview()).json()) as { token: string };
+  expect((await patch({ url: next, preview: token })).status).toBe(200);
+  lib.db.exec("UPDATE articles SET saved=7, opened=8, seen=1");
+  const stories = lib.articles();
+  expect(stories).toHaveLength(2);
+  expect((await remove({ original })).status).toBe(409);
+  const current = lib.feed(id)!;
+  expect((await remove({ original: { ...original, url: next } })).status).toBe(
+    409,
+  );
+  expect(lib.articles()).toEqual(stories);
+  expect((await remove({ original: current })).status).toBe(200);
+  expect(lib.articles()).toHaveLength(0);
+  lib.db.close();
+});
+
+test("manual same host replacements distinguish local identifiers while redirects preserve identity", async () => {
+  const story = (name: string, url: string) =>
+    parseFeed(
+      `<rss><channel><item><guid isPermaLink="false">1</guid><title>${name}</title><link>/${name}</link></item></channel></rss>`,
+      url,
+    );
+  const { lib, id, patch, preview, sync } = setup(async (url) =>
+    url === next
+      ? story("New", next)
+      : story("Redirected", source.url + "/moved"),
+  );
+  lib.saveFeed(id, story("Original", source.url));
+  lib.db.exec("UPDATE articles SET saved=5, opened=4, seen=1");
+  await sync.start();
+  const before = lib.articles()[0]!;
+  expect(lib.articles()).toHaveLength(1);
+  expect(before).toMatchObject({
+    title: "Redirected",
+    saved: 5,
+    opened: 4,
+    seen: 1,
+  });
+  const { token } = (await (await preview()).json()) as { token: string };
+  expect((await patch({ url: next, preview: token })).status).toBe(200);
+  await sync.start();
+  expect(lib.articles()).toHaveLength(2);
+  expect(lib.articles()).toContainEqual(before);
+  expect(lib.articles().find((a) => !a.saved)).toMatchObject({
+    title: "New",
+    seen: 0,
+    opened: 0,
+  });
+  lib.db.close();
+});
+
+test("settings use the last successful batch for activity even with recent retained stories", async () => {
+  const { lib, id, patch, preview } = setup(async (url) => fixture(url));
+  const settings = await renderManage(lib);
+  expect(settings()).not.toContain("No articles yet");
+  const recent = fixture(source.url, ["Original"]);
+  recent.items[0].published = Date.now();
+  lib.saveFeed(id, recent);
+  // Existing feeds initially have no record of the last successful batch.
+  lib.db.exec(
+    "UPDATE articles SET saved=10; UPDATE feeds SET latestPublished=NULL",
+  );
+  expect(settings()).not.toContain("No articles yet");
+  const { token } = (await (await preview()).json()) as { token: string };
+  expect((await patch({ url: next, preview: token })).status).toBe(200);
+  expect(lib.articles()[0].saved).toBe(10);
+  expect(settings()).toContain("No articles yet");
+  lib.saveFeed(id, fixture(next, ["Older"]));
+  expect(settings()).toContain("Latest article");
+  expect(settings()).not.toContain("No articles yet");
   lib.db.close();
 });
 
@@ -249,9 +358,6 @@ test("a stale edit does not move a subscription back after another device rename
 });
 
 test("paused failures stay out of automatic and manual retries and the latest status is shown in settings", async () => {
-  const { createElement } = await import("react");
-  const { renderToStaticMarkup } = await import("react-dom/server");
-  const { default: Manage } = await import("../web/Manage");
   let calls = 0;
   const { lib, id, request, sync } = setup(async (url) => {
     calls++;
@@ -263,22 +369,7 @@ test("paused failures stay out of automatic and manual retries and the latest st
   expect((await request("/retry", { id })).status).toBe(409);
   expect(await (await request("/retry", {})).json()).toEqual({ count: 0 });
   expect(calls).toBe(0);
-  const empty = () => {};
-  const render = (panel: "settings" | typeof selected) =>
-    renderToStaticMarkup(
-      createElement(Manage, {
-        panel,
-        feeds: lib.feeds(),
-        articles: [],
-        syncing: false,
-        email: "reader@example.org",
-        folder: source.folder,
-        reload: empty,
-        close: empty,
-        changed: empty,
-        notify: empty,
-      }),
-    );
+  const render = await renderManage(lib);
   const detail = render(selected);
   expect(detail).toContain("Resume");
   expect(detail).not.toContain("Retry");

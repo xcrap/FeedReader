@@ -107,7 +107,7 @@ async function loadCurrent(
     // An edit, removal or newer refresh can finish while the request runs.
     if (!current()) return;
     try {
-      lib.saveFeed(feed.id, parsed);
+      lib.saveFeed(feed.id, parsed, { refresh: true });
       return;
     } catch {
       reason = "Could not save this feed.";

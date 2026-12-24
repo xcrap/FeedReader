@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { articleChanges, validChange } from "./articleChanges";
 import { bodyLimit } from "hono/body-limit";
 import type { Library } from "./db";
 import { auth, type GoogleFetch } from "./auth";
@@ -64,6 +65,7 @@ export function reader(
         imageVersion: a.image ? Bun.hash(a.image).toString(36) : undefined,
       })),
       busy: sync.busy(),
+      serverTime: Date.now(),
     }),
   );
   app.get("/api/articles/:id", async (c) => {
@@ -93,34 +95,15 @@ export function reader(
     const feed = lib.feed(Number(c.req.param("id")));
     return feed ? media.icon(feed) : c.notFound();
   });
+  const updateArticles = articleChanges(lib);
   app.patch("/api/articles", async (c) => {
-    const { ids, action } = await c.req.json();
-    if (
-      !Array.isArray(ids) ||
-      ids.length > 50000 ||
-      !ids.every(Number.isSafeInteger)
-    )
-      return c.json({ error: "Invalid articles" }, 400);
-    const statement =
-      action === "open"
-        ? "seen=1,opened=?"
-        : action === "save"
-          ? "saved=?"
-          : action === "unsave"
-            ? "saved=0"
-            : action === "read"
-              ? "seen=1"
-              : action === "unread"
-                ? "seen=0"
-                : null;
-    if (!statement) return c.json({ error: "Unknown action" }, 400);
-    const query = db.query("UPDATE articles SET " + statement + " WHERE id=?");
-    const now = Date.now();
-    db.transaction(() => {
-      for (const id of ids)
-        statement.includes("?") ? query.run(now, id) : query.run(id);
-    })();
-    return c.json({ ok: true });
+    const change = await c.req.json();
+    if (!validChange(change))
+      return c.json({ error: "Invalid article change" }, 400);
+    const serverTime = Date.now();
+    if ((change.updated ?? 0) > serverTime + 60000)
+      return c.json({ error: "Check the device clock.", serverTime }, 400);
+    return c.json({ ok: true, states: updateArticles.immediate(change) });
   });
   app.post("/api/refresh", (c) => {
     if (!sync.busy()) void run();
@@ -208,7 +191,9 @@ export function reader(
       original &&
       (original.title !== old.title ||
         original.folder !== old.folder ||
-        original.url !== old.url)
+        original.url !== old.url ||
+        (original.addressVersion !== undefined &&
+          original.addressVersion !== old.addressVersion))
     )
       return c.json(
         { error: "This feed changed. Reopen it and try again." },
@@ -241,8 +226,33 @@ export function reader(
     if (data) invalidateRefresh(lib, id);
     return c.json({ ok: true });
   });
-  app.delete("/api/feeds/:id", (c) => {
-    db.query("DELETE FROM feeds WHERE id=?").run(Number(c.req.param("id")));
+  app.delete("/api/feeds/:id", async (c) => {
+    const original = (await c.req.json().catch(() => null))?.original;
+    if (
+      typeof original?.title !== "string" ||
+      typeof original.folder !== "string" ||
+      typeof original.url !== "string" ||
+      !Number.isSafeInteger(original.addressVersion)
+    )
+      return c.json({ error: "Reopen the feed to confirm removal." }, 400);
+    // The confirmation belongs to the subscription displayed when the
+    // dialog opened. Check and remove it in one statement.
+    const removed = db
+      .query(
+        "DELETE FROM feeds WHERE id=? AND title=? AND folder=? AND url=? AND addressVersion=?",
+      )
+      .run(
+        Number(c.req.param("id")),
+        original.title,
+        original.folder,
+        original.url,
+        original.addressVersion,
+      );
+    if (!removed.changes)
+      return c.json(
+        { error: "This feed changed. Reopen it and try again." },
+        409,
+      );
     return c.json({ ok: true });
   });
   return { app, run, sync, warm: media.warm };

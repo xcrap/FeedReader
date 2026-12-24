@@ -2,6 +2,12 @@ import { previousNamespace } from "../src/legacy";
 import { api, type Action, type Article, type Feed } from "./common";
 import { imageUrl } from "./images";
 import { clearReadingCache } from "./sync";
+import { clearPendingWrites, correctClock } from "./writes";
+import {
+  validChange,
+  type ArticleState,
+  type Change,
+} from "../src/articleChanges";
 
 const downloads = "feedreader-downloads";
 const key = "feedreader:offline-actions";
@@ -12,7 +18,6 @@ export type Account = {
   expires: number;
   offline?: boolean;
 };
-type Change = { ids: number[]; action: Action };
 export type Download = { article: Article; feed: Feed };
 type DownloadBody = {
   body: string;
@@ -22,9 +27,9 @@ type DownloadBody = {
 export const logoutKey = "feedreader:signed-out";
 export async function clearDownloads(signOut = true) {
   clearReadingCache();
+  clearPendingWrites();
   try {
     localStorage.removeItem(key);
-    sessionStorage.removeItem("feedreader:unfinished");
     if (signOut) localStorage.setItem(logoutKey, String(Date.now()));
   } catch {}
   if ("caches" in window) {
@@ -57,6 +62,7 @@ export async function downloaded(user: Account) {
       if (row?.article && row.feed) copies.set(row.article.id, row);
     }),
   );
+  localChanges(Array.from(copies.values(), (copy) => copy.article));
   return copies;
 }
 export async function downloadBody(id: number): Promise<DownloadBody> {
@@ -89,7 +95,8 @@ export function localLibrary(
       ? { ...article, seen: item.seen, saved: item.saved, opened: item.opened }
       : { ...article };
   });
-  localChanges(rows);
+  // Both sources already include replay at load time. An action newer than
+  // the stored queue may still be in flight in the optimistic workspace.
   return rows.sort((a, b) => b.published - a.published || b.id - a.id);
 }
 async function remove(cache: Cache, id: number) {
@@ -189,22 +196,14 @@ export async function toggleDownload(
 export function offlineActions(): Change[] {
   try {
     const records = JSON.parse(localStorage.getItem(key) || "[]");
-    return Array.isArray(records)
-      ? records.filter(
-          (c) =>
-            Array.isArray(c?.ids) &&
-            c.ids.length <= 50000 &&
-            c.ids.every(Number.isSafeInteger) &&
-            ["save", "unsave", "open", "read", "unread"].includes(c.action),
-        )
-      : [];
+    return Array.isArray(records) ? records.filter(validChange) : [];
   } catch {
     return [];
   }
 }
 // Keep a downloaded story in sync even after an online action has left the
 // replay queue. Preserve the saved image URLs and the downloaded body.
-async function updateCopies(change: Change) {
+async function updateCopies(change: Change, states: ArticleState[]) {
   if (
     typeof window === "undefined" ||
     !("caches" in window) ||
@@ -213,6 +212,7 @@ async function updateCopies(change: Change) {
     return;
   const cache = await caches.open(downloads);
   const ids = new Set(change.ids);
+  const current = new Map(states.map((row) => [row.id, row]));
   // A single click should not enumerate every cached photo.
   const entries =
     ids.size < 20
@@ -225,14 +225,41 @@ async function updateCopies(change: Change) {
     if (!ids.has(id)) continue;
     const copy = await (await cache.match(key))?.json();
     if (copy?.article) {
-      applyChange(copy.article, change.action);
+      // A newer change on another device may have superseded the replay.
+      const state = current.get(id);
+      if (state) Object.assign(copy.article, state);
+      else applyChange(copy.article, change.action, change.updated);
       await cache.put(key, Response.json(copy));
     }
   }
 }
-async function commit(change: Change) {
-  await api("articles", "PATCH", change);
-  await updateCopies(change).catch(() => {});
+async function commit(change: Change, replaying = false) {
+  const send = () =>
+    api<{ states?: ArticleState[] }>("articles", "PATCH", change);
+  const { states } = await send().catch((error) => {
+    // A changed device clock may put offline actions in the future. Preserve
+    // their spacing and IDs, persisting the correction before the first retry.
+    const now = error?.serverTime;
+    if (
+      !Number.isSafeInteger(now) ||
+      !change.updated ||
+      change.updated <= now + 60000
+    )
+      throw error;
+    const queue = replaying ? offlineActions() : [];
+    const latest = queue.reduce(
+      (max, item) => Math.max(max, item.updated ?? 0),
+      change.updated,
+    );
+    const shift = correctClock(now, latest);
+    for (const item of queue)
+      if (item.updated && item.updated > now + 60000)
+        item.updated = Math.max(1, item.updated - shift);
+    if (queue.length) localStorage.setItem(key, JSON.stringify(queue));
+    change.updated = Math.max(1, change.updated - shift);
+    return send();
+  });
+  await updateCopies(change, states ?? []).catch(() => {});
 }
 // Coordinate tabs when a connection returns so two windows cannot replay
 // the same action after a newer Undo.
@@ -243,7 +270,7 @@ function withLock<T>(task: () => Promise<T>) {
 }
 export async function sendChange(change: Change) {
   try {
-    await syncChanges();
+    if (offlineActions().length) await syncChanges();
     await commit(change);
   } catch (error) {
     if (
@@ -271,7 +298,7 @@ async function drain() {
   for (;;) {
     const first = offlineActions()[0];
     if (!first) return;
-    await commit(first);
+    await commit(first, true);
     const queue = offlineActions();
     if (JSON.stringify(queue[0]) === JSON.stringify(first)) {
       queue.shift();
@@ -284,17 +311,21 @@ export function localChanges(articles: Article[]) {
   const queued = offlineActions();
   if (!queued.length) return;
   const byId = new Map(articles.map((a) => [a.id, a]));
-  for (const { ids, action } of queued)
+  for (const { ids, action, updated } of queued)
     for (const id of ids) {
       const row = byId.get(id);
       if (!row) continue;
-      applyChange(row, action);
+      applyChange(row, action, updated);
     }
 }
-export function applyChange(row: Article, action: Action) {
+export function applyChange(
+  row: Article,
+  action: Action,
+  updated = Date.now(),
+) {
   if (action === "open" || action === "read" || action === "unread")
     row.seen = Number(action !== "unread");
-  if (action === "open") row.opened = Date.now();
+  if (action === "open" || action === "history") row.opened = updated;
   if (action === "save" || action === "unsave")
-    row.saved = action === "save" ? Date.now() : 0;
+    row.saved = action === "save" ? updated : 0;
 }

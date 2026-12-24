@@ -11,19 +11,21 @@ import {
 import { X, LoaderCircle } from "lucide-react";
 import type { Article as Stored, Feed } from "../src/db";
 import { imageUrl } from "./images";
+import { syncClock } from "./writes";
 export type { Feed };
 export type Article = Omit<Stored, "image"> & {
   image: boolean;
   imageVersion?: string;
 };
 export type Library = { articles: Article[]; feeds: Feed[]; busy: boolean };
-export type Action = "open" | "read" | "unread" | "save" | "unsave";
+export type { Action } from "../src/articleChanges";
 export async function api<T = any>(
   path: string,
   method = "GET",
   body?: unknown,
 ): Promise<T> {
   const payload = typeof body === "string" ? body : JSON.stringify(body);
+  const start = Date.now();
   const r = await fetch("/api/" + path, {
     method,
     keepalive:
@@ -34,9 +36,21 @@ export async function api<T = any>(
     },
     body: payload,
   });
+  const received = Date.now();
   if (r.status === 401) location.reload();
   const data = await r.json().catch(() => ({ error: "Please try again." }));
-  if (!r.ok) throw new Error(data.error || "Unable to complete request");
+  if (!r.ok) {
+    const error = new Error(data.error || "Unable to complete request");
+    if (
+      path === "articles" &&
+      r.status === 400 &&
+      Number.isSafeInteger(data.serverTime)
+    )
+      Object.assign(error, { serverTime: data.serverTime });
+    throw error;
+  }
+  if (path === "library" && !data?.offline && received - start < 10000)
+    syncClock(data?.serverTime, (start + received) / 2);
   return data;
 }
 export function Brand() {

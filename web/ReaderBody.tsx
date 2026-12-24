@@ -32,19 +32,41 @@ export type ReadingProgress = {
   onProgress?: (id: number, paragraph: number, full?: boolean) => void;
 };
 
+type Block = { getBoundingClientRect(): { top: number; bottom: number } };
+
 // A long headline or portrait cover can fill more than a screen. Until
 // the reader actually reaches the prose, reopening should show the cover.
-export function paragraphAt(
-  blocks: readonly {
-    getBoundingClientRect(): { top: number; bottom: number };
-  }[],
-  edge: number,
-) {
+export function paragraphAt(blocks: readonly Block[], edge: number) {
   for (let i = 0; i < blocks.length; i++) {
     const { top, bottom } = blocks[i].getBoundingClientRect();
     if (bottom > edge) return i === 0 && top > edge ? 0 : i + 1;
   }
   return 0;
+}
+
+// A plain text feed has no paragraph elements. The sanitizer accepts at most
+// 180,000 characters, so even repeated <p> tags yield at most 60,000 blocks.
+// Higher positions can encode a fraction of the prose without mistaking an
+// old paragraph number for that fraction if a publisher changes format.
+export function prosePositions(prose: Block & { children: ArrayLike<Block> }) {
+  const blocks = Array.from(prose.children);
+  const firstText = 60001;
+  const steps = 100000 - firstText + 1;
+  return {
+    at(edge: number) {
+      if (blocks.length) return paragraphAt(blocks, edge);
+      const { top, bottom } = prose.getBoundingClientRect();
+      if (edge < top || edge >= bottom) return 0;
+      return firstText + Math.floor(((edge - top) / (bottom - top)) * steps);
+    },
+    top(position: number) {
+      if (blocks.length)
+        return blocks[position - 1]?.getBoundingClientRect().top;
+      if (position < firstText || position > 100000) return;
+      const { top, bottom } = prose.getBoundingClientRect();
+      return top + ((position - firstText) / steps) * (bottom - top);
+    },
+  };
 }
 
 type ReaderProps = ReadingProgress & {
@@ -156,22 +178,20 @@ export function ReaderBody({
         "View photo " + (i + 1) + (photo.alt ? ", " + photo.alt : ""),
       );
     });
-    const blocks = Array.from(node.querySelectorAll<HTMLElement>(".prose > *"));
+    const anchors = prosePositions(node.querySelector(".prose")!);
     const mode = full ? "full" : "feed";
     let last = positions.current[mode];
     if (previous.current !== full && !loading && !failed && !local) {
       previous.current = full;
       progress(last, full);
     }
-    const target = blocks[last - 1];
-    if (!target) scroller.scrollTop = 0;
-    let restoring = !!target;
+    let restoring = !!last && anchors.top(last) !== undefined;
+    if (!restoring) scroller.scrollTop = 0;
     const restore = () => {
-      if (target && restoring)
-        scroller.scrollTop +=
-          target.getBoundingClientRect().top -
-          scroller.getBoundingClientRect().top -
-          14;
+      if (!restoring) return;
+      const top = anchors.top(last);
+      if (top !== undefined)
+        scroller.scrollTop += top - scroller.getBoundingClientRect().top - 14;
     };
     restore();
     const observer = new ResizeObserver(restore);
@@ -185,12 +205,11 @@ export function ReaderBody({
       scroller.addEventListener(input, begin, { passive: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     function save() {
-      if (!scroller || restoring || !blocks.length) return;
+      if (!scroller || restoring) return;
       const edge = scroller.getBoundingClientRect().top;
       const end =
         scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
-      const value =
-        end || scroller.scrollTop < 20 ? 0 : paragraphAt(blocks, edge + 14);
+      const value = end || scroller.scrollTop < 20 ? 0 : anchors.at(edge + 14);
       if (last !== value) {
         positions.current[mode] = last = value;
         progress(value, full);

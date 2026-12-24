@@ -247,6 +247,9 @@ function Workspace({ user }: { user: User }) {
   const [now, setNow] = useState(Date.now);
   const width = useWide(),
     isMobile = width < 880;
+  useLayoutEffect(() => {
+    if (!isMobile) setDrawer(false);
+  }, [isMobile]);
   const search = useRef<HTMLInputElement>(null);
   const version = useRef(0);
   const initialized = useRef(false);
@@ -256,6 +259,8 @@ function Workspace({ user }: { user: User }) {
     onlineReader.current = !!reading && !reading.local;
   }, [reading]);
   const manualUnread = useRef(new Set<number>());
+  // An explicit choice while the body is loading wins over automatic reading.
+  const keepUnread = useRef(false);
   const touchStart = useRef<number | null>(null);
   const scrollUntil = useRef(0);
   const [passed, setPassed] = useState<Set<number>>(() => new Set());
@@ -295,6 +300,12 @@ function Workspace({ user }: { user: User }) {
         collections.reload(),
       ]);
       if (current === version.current) {
+        // Never install unfiltered online rows. Keep the last complete view
+        // until retry succeeds. Downloads are available without this API.
+        if (!filters && !response.offline) {
+          setError(true);
+          return;
+        }
         localChanges(response.articles);
         setOffline(!!response.offline);
         if (beforeDownload === downloadRevision.current) setDownloads(stored);
@@ -482,6 +493,9 @@ function Workspace({ user }: { user: User }) {
       ? matching
       : matching.filter((a) => !data.pending.has(a.id) || !!a.seen);
   const hasUnread = subset.some((a) => !a.seen);
+  const filtersUnavailable = !offline && collections.problem;
+  // The pending digest may replace every pick in the current edition.
+  const markable = view === "digest" ? subset : matching;
   const hasRead = subset.some((a) => a.seen);
   const inArchives = visit === "archives" && !searchTerm;
   useLayoutEffect(() => {
@@ -685,6 +699,13 @@ function Workspace({ user }: { user: User }) {
   };
   function act(ids: number[], action: Action, undo = false) {
     if (!ids.length) return;
+    if (
+      reading &&
+      ids.includes(reading.id) &&
+      (action === "unread" || action === "read")
+    )
+      keepUnread.current = action === "unread";
+    const updated = writes.add(ids, action);
     for (const id of ids) {
       if (action === "unread" && !undo) manualUnread.current.add(id);
       if (action === "open" || action === "read")
@@ -698,7 +719,7 @@ function Workspace({ user }: { user: User }) {
           const copy = next.get(id);
           if (!copy) continue;
           const article = { ...copy.article };
-          applyChange(article, action);
+          applyChange(article, action, updated);
           next.set(id, { ...copy, article });
         }
         return next;
@@ -709,17 +730,17 @@ function Workspace({ user }: { user: User }) {
       articles: prev.articles.map((a) => {
         if (!affected.has(a.id)) return a;
         const row = { ...a };
-        applyChange(row, action);
+        applyChange(row, action, updated);
         return row;
       }),
     }));
-    writes.add(ids, action);
   }
   const open = (
     id: number,
     ids = order,
     local = offline || view === "offline",
   ) => {
+    keepUnread.current = false;
     setReading({ id, order: ids, local });
   };
   function skip(dir: number) {
@@ -752,6 +773,7 @@ function Workspace({ user }: { user: User }) {
     lastTop.current = top;
     if (
       !autoRead ||
+      filtersUnavailable ||
       document.querySelector("dialog[open],.story-actions") ||
       (!downwardGesture && performance.now() > scrollUntil.current) ||
       tools ||
@@ -782,7 +804,7 @@ function Workspace({ user }: { user: User }) {
     void act(ids, "read");
   }
   function markAll(ids: number[]) {
-    if (!ids.length) return;
+    if (filtersUnavailable || !ids.length) return;
     setDrawer(false);
     const selected = new Set(ids);
     if (subset.every((a) => a.seen || selected.has(a.id))) {
@@ -801,6 +823,7 @@ function Workspace({ user }: { user: User }) {
     return (
       <button
         className="unread-count"
+        disabled={filtersUnavailable}
         title={label}
         aria-label={label}
         onClick={() => markAll(ids)}
@@ -916,7 +939,11 @@ function Workspace({ user }: { user: User }) {
           </button>
         ))}
         {!offline && (
-          <CollectionNav collections={collections} counter={counter} />
+          <CollectionNav
+            collections={collections}
+            counter={counter}
+            retry={() => void load()}
+          />
         )}
         {!offline && (
           <button className="nav-row" onClick={() => setTools("boards")}>
@@ -1281,9 +1308,12 @@ function Workspace({ user }: { user: User }) {
               {!caughtUp && !inArchives && (
                 <button
                   className="button mark"
-                  disabled={!hasUnread && !arrivals.length}
+                  disabled={
+                    filtersUnavailable ||
+                    (!hasUnread && (view === "digest" || !arrivals.length))
+                  }
                   onClick={() =>
-                    markAll(matching.filter((a) => !a.seen).map((a) => a.id))
+                    markAll(markable.filter((a) => !a.seen).map((a) => a.id))
                   }
                   title="Mark all as read"
                   aria-label="Mark all as read"
@@ -1296,13 +1326,17 @@ function Workspace({ user }: { user: User }) {
           </header>
           {error && (
             <button className="button" onClick={() => void load()}>
-              Connection lost. Retry
+              {filtersUnavailable
+                ? "Could not load filters. Retry"
+                : "Connection lost. Retry"}
             </button>
           )}
-          {first && !error ? (
-            <div className="loading">
-              <Spinner />
-            </div>
+          {first ? (
+            !error && (
+              <div className="loading">
+                <Spinner />
+              </div>
+            )
           ) : caughtUp ? (
             <div className="caught-up">
               <button className="button" onClick={showArchives}>
@@ -1545,7 +1579,7 @@ function Workspace({ user }: { user: User }) {
             onLoaded={(id) => {
               if (unread || collections.unreadOnly)
                 setPassed((prev) => new Set([...prev, id]));
-              act([id], "open");
+              act([id], keepUnread.current ? "history" : "open");
             }}
             close={() => {
               jump(current.id, true);

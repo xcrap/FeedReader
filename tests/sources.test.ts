@@ -1,6 +1,40 @@
 import { expect, test } from "bun:test";
 import { load } from "cheerio";
-import { datedSection, wordpressPosts } from "../src/parse";
+import { datedSection, parseFeed, wordpressPosts } from "../src/parse";
+
+test("Atom resolves alternate links against the link's own XML base", () => {
+  const parsed = parseFeed(
+    `<feed xml:base="https://example.org/news/">
+      <link rel="alternate" xml:base="../" href="home/"/>
+      <entry xml:base="today/">
+        <link rel="self" xml:base="ignored/" href="meta"/>
+        <link rel="alternate" xml:base="local/" href="story#coast"/>
+      </entry>
+      <entry><link xml:base="https://example.net/reports/" href="article"/></entry>
+      <entry><link href="other"/></entry>
+    </feed>`,
+    "https://example.org/feed",
+  );
+  expect(parsed.site).toBe("https://example.org/home/");
+  expect(parsed.items.map((row) => row.link)).toEqual([
+    "https://example.org/news/today/local/story#coast",
+    "https://example.net/reports/article",
+    "https://example.org/news/other",
+  ]);
+});
+
+test("snippets keep words intact across inline formatting and separate block text", () => {
+  const parsed = parseFeed(
+    `<rss><channel><item><link>/story</link>
+      <description><![CDATA[<p>Aço<strong>res</strong> &amp; water</p><p>Front pages<br/>Today</p><div>New</div><div>report</div>]]></description>
+    </item></channel></rss>`,
+    "https://example.org/feed",
+  );
+  expect(parsed.items[0]?.snippet).toBe(
+    "Açores & water Front pages Today New report",
+  );
+  expect(parsed.items[0]?.title).toBe(parsed.items[0]!.snippet);
+});
 
 const endpoint =
   "https://example.org/wp-json/wp/v2/posts?_embed=wp:featuredmedia";

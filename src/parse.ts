@@ -3,6 +3,25 @@ import sanitize from "sanitize-html";
 import { download, webUrl } from "./network";
 
 const plain = (value: string) => load(value).text().replace(/\s+/g, " ").trim();
+
+// For sanitized markup only. Inline emphasis can split a word. Keep it
+// together while excluding attributes and separating adjacent paragraphs.
+export function articleText(markup: string, separator = " ") {
+  const text = markup
+    .replace(/<\/?(?:a|strong|em|b|i|code|span)\b[^<>]*>/gi, "")
+    .replace(/<[^<>]+>/g, separator);
+  return text.includes("&") ? load(text, null, false).text() : text;
+}
+
+export function articleSnippet(text: string) {
+  const snippet = text
+    .replace(/\s+/g, " ")
+    .replace(/\[\s*Read More\s*\]|The post .*? appeared first on .+$/gi, "")
+    .trim()
+    .slice(0, 450);
+  return snippet === "Comments" ? "" : snippet;
+}
+
 export type Subscription = {
   title: string;
   url: string;
@@ -99,10 +118,30 @@ function photoUrl(base: string, ...sources: (string | undefined)[]) {
 export function articleHtml(html: string, base: string) {
   let photoCount = 0;
   let firstImage = "";
+  // The sanitizer strips layout containers. Preserve word boundaries even
+  // when the publisher used adjacent divs instead of paragraphs.
+  let boundary = false;
+  const separate = (tag: string) => {
+    if (/^(p|br|h[234]|blockquote|pre|li|ol|ul|figure|figcaption)$/.test(tag))
+      boundary = false;
+    else if (
+      /^(div|section|article|header|footer|aside|main|h[156]|hr|td|th|tr|dt|dd|noscript)$/.test(
+        tag,
+      )
+    )
+      boundary = true;
+  };
   const discard = () => ({ tagName: "span", attribs: {} });
   const pixels = (value = "") =>
     /^\d{1,5}(?:px)?$/i.test(value) ? Number.parseInt(value, 10) : NaN;
   const body = sanitize(html.slice(0, 180_000), {
+    onOpenTag: separate,
+    onCloseTag: separate,
+    textFilter(text) {
+      if (!boundary) return text;
+      boundary = false;
+      return " " + text;
+    },
     allowedTags: [
       "p",
       "br",
@@ -195,22 +234,15 @@ function articleFields(
   cover?: string,
   thumbnail?: string,
 ) {
-  const dom = load(html.slice(0, 180_000));
   const { body, firstImage } = articleHtml(html, link);
   const image = photoUrl(link, cover, firstImage, thumbnail);
-  dom("script,style,noscript").remove();
-  const snippet = dom
-    .text()
-    .replace(/\s+/g, " ")
-    .replace(/\[\s*Read More\s*\]|The post .*? appeared first on .+$/gi, "")
-    .trim()
-    .slice(0, 450);
+  const snippet = articleSnippet(articleText(body));
   const name = plain(title) || snippet.slice(0, 100) || new URL(link).hostname;
   return {
     title: name.slice(0, 450),
     link,
     body,
-    snippet: snippet === "Comments" ? "" : snippet,
+    snippet,
     image,
   };
 }
@@ -235,13 +267,14 @@ export function parseFeed(xml: string, base: string) {
   const channel = $("rss > channel, feed, rdf\\:RDF > channel").first();
   if (!channel.length) throw new Error("No RSS or Atom feed found");
   const channelBase = webUrl(channel.attr("xml:base"), base);
+  const alternate = 'link[rel="alternate"], link:not([rel])';
+  const siteLink = channel.children(alternate).first();
   const site =
     webUrl(
-      channel
-        .children('link[rel="alternate"], link:not([rel])')
-        .first()
-        .attr("href") || channel.children("link").first().text(),
-      channelBase || base,
+      siteLink.attr("href") || channel.children("link").first().text(),
+      webUrl(siteLink.attr("xml:base"), channelBase || base) ||
+        channelBase ||
+        base,
     ) ||
     channelBase ||
     new URL(base).origin;
@@ -255,11 +288,12 @@ export function parseFeed(xml: string, base: string) {
       const itemBase = webUrl(item.attr("xml:base"), channelBase || base);
       const field = (key: string) => item.children(key).first().text().trim();
       const guid = field("guid") || field("id");
-      const href =
-        item
-          .children('link[rel="alternate"],link:not([rel])')
-          .first()
-          .attr("href") || field("link");
+      const selected = item.children(alternate).first();
+      const href = selected.attr("href") || field("link");
+      const linkBase = webUrl(
+        selected.attr("xml:base"),
+        itemBase || channelBase || base,
+      );
       // Opaque identifiers are not relative links.
       const rssId = item.children("guid").first();
       const permalink =
@@ -267,7 +301,8 @@ export function parseFeed(xml: string, base: string) {
           ? webUrl(rssId.text(), undefined, true)
           : "";
       const link =
-        webUrl(href, itemBase || channelBase || site, true) || permalink;
+        webUrl(href, linkBase || itemBase || channelBase || site, true) ||
+        permalink;
       if (
         !link &&
         (!guid ||

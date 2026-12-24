@@ -38,18 +38,35 @@ export function clearReadingCache() {
     localStorage.removeItem(progressKey);
   } catch {}
 }
-export function forgetFolderWrites(folder: string) {
+// A PUT that already left this tab must finish before the server moves the
+// folder. Otherwise it can recreate the old key after the rename transaction.
+export async function finishFolderWrites(folder: string) {
   const view = "folder:" + folder;
+  const position = "position:[" + JSON.stringify(view) + ",";
+  for (const [key, task] of pending)
+    if (key === view || key === "view" || key.startsWith(position)) await task;
+}
+
+// Rename the queued setting as well as its storage key. The next library load
+// flushes these before it accepts the server's copy of the renamed folder.
+export function renameFolderWrites(from: string, to: string) {
+  const view = "folder:" + from;
+  const next = "folder:" + to;
+  const position = "position:[" + JSON.stringify(view) + ",";
+  ++request;
   for (const [key, data] of queued()) {
-    if (
-      key === view ||
-      key.startsWith("position:[" + JSON.stringify(view) + ",") ||
-      (key === "view" && "value" in data && data.value === view)
-    ) {
-      try {
-        localStorage.removeItem(prefix + key);
-      } catch {}
-    }
+    if (!("key" in data) || data.key !== key) continue;
+    if (key === view) data.key = next;
+    else if (key.startsWith(position))
+      data.key =
+        "position:[" + JSON.stringify(next) + "," + key.slice(position.length);
+    else if (key === "view" && data.value === view) data.value = next;
+    else continue;
+    try {
+      localStorage.setItem(prefix + data.key, JSON.stringify(data));
+      if (key !== data.key) localStorage.removeItem(prefix + key);
+      changes.set(data.key, ++revision);
+    } catch {}
   }
 }
 function send(key: string, data: Write, persisted = true) {

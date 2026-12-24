@@ -205,9 +205,11 @@ export function useCollections(
 export function CollectionNav({
   collections: c,
   counter,
+  retry,
 }: {
   collections: Controller;
   counter?: (name: string, ids: number[]) => ReactNode;
+  retry?: () => void;
 }) {
   const smart = c.library.rules.filter(
     (rule) => rule.enabled && rule.kind === "smart",
@@ -272,7 +274,10 @@ export function CollectionNav({
         </div>
       ))}
       {c.problem && (
-        <button className="collection-retry" onClick={() => void c.reload()}>
+        <button
+          className="collection-retry"
+          onClick={retry ?? (() => void c.reload())}
+        >
           Retry filters
         </button>
       )}

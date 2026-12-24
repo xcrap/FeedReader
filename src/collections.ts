@@ -1,7 +1,7 @@
 import { previousNamespace } from "./legacy";
 import { Hono } from "hono";
-import { load } from "cheerio";
 import type { Library } from "./db";
+import { articleSnippet, articleText } from "./parse";
 
 export type SearchFilter = {
   text: string;
@@ -69,15 +69,6 @@ function expression(filter: SearchFilter) {
   if (filter.scope === "any") return pattern;
   const fields = filter.scope === "body" ? "{body full_body}" : "title";
   return fields + " : (" + pattern + ")";
-}
-
-// Inline emphasis can split a word. Keep it together while preserving
-// boundaries between blocks and excluding link and image attributes.
-function plainBody(markup: string) {
-  const plain = markup
-    .replace(/<\/?(?:a|strong|em|b|i|code|span)\b[^<>]*>/gi, "")
-    .replace(/<[^<>]+>/g, " ");
-  return plain.includes("&") ? load(plain, null, false).text() : plain;
 }
 
 type StoryKey = {
@@ -217,6 +208,17 @@ export function collectionRoutes(lib: Library) {
       db.exec(
         "INSERT OR IGNORE INTO feedreader_search_dirty SELECT id FROM articles",
       );
+    // Older snippets could join words across paragraphs. The indexed body
+    // already separates blocks. Queue only possible mismatches, once.
+    if (
+      db.query<{ user_version: number }, []>("PRAGMA user_version").get()
+        ?.user_version === 0
+    )
+      db.exec(`
+        INSERT OR IGNORE INTO feedreader_search_dirty
+          SELECT rowid FROM feedreader_search WHERE snippet<>'' AND instr(body,snippet)=0;
+        PRAGMA user_version=1;
+      `);
     if (full) {
       if (
         !db
@@ -259,16 +261,24 @@ export function collectionRoutes(lib: Library) {
     "INSERT OR REPLACE INTO feedreader_search(rowid,title,snippet,body,full_body) VALUES(?,?,?,?,?)",
   );
   const clear = db.prepare("DELETE FROM feedreader_search_dirty WHERE id=?");
+  const repair = db.prepare("UPDATE articles SET snippet=? WHERE id=?");
   const indexBatch = db.transaction(() => {
     const rows = batch.all();
     for (const a of rows) {
-      put.run(
-        a.id,
-        a.title,
-        a.snippet,
-        plainBody(a.body),
-        plainBody(a.full_body),
-      );
+      const body = articleText(a.body);
+      // Only replace an exact old generated snippet. A publication may have
+      // supplied a different description, or the feed may have no body.
+      if (a.snippet && body && !body.includes(a.snippet)) {
+        const snippet = articleSnippet(body);
+        if (
+          snippet !== a.snippet &&
+          a.snippet === articleSnippet(articleText(a.body, ""))
+        ) {
+          repair.run(snippet, a.id);
+          a.snippet = snippet;
+        }
+      }
+      put.run(a.id, a.title, a.snippet, body, articleText(a.full_body));
       clear.run(a.id);
     }
     return rows.length;

@@ -195,6 +195,13 @@ test("legacy data and the ID sequence survive migration, refresh and reopening",
     old.close();
     const lib = openLibrary(path);
     expect(lib.feed(1)?.lastSuccess).toBe(456);
+    expect(lib.feed(1)?.addressVersion).toBe(0);
+    expect(lib.feed(1)?.latestPublished).toBeNull();
+    expect(
+      lib.db
+        .query("SELECT id FROM articles WHERE sharedLink=1 ORDER BY id")
+        .all(),
+    ).toEqual([{ id: 10 }, { id: 11 }]);
     expect(lib.feed(2)?.lastSuccess).toBe(0);
     expect(
       lib.db
@@ -218,6 +225,9 @@ test("legacy data and the ID sequence survive migration, refresh and reopening",
     lib.db.close();
     const reopened = openLibrary(path);
     expect(reopened.feed(1)!.lastSuccess).toBe(success);
+    expect(reopened.feed(1)?.latestPublished).toBe(
+      Math.max(...reopened.articles().map((a) => a.published)),
+    );
     reopened.saveFeed(1, parsed);
     const current = reopened.articles();
     expect(current).toHaveLength(4);
@@ -265,6 +275,92 @@ test("multiple titles sharing a permalink without identifiers keep separate read
     });
   }
   lib.db.close();
+});
+
+test("a previously shared permalink still needs a matching title in a one item refresh", () => {
+  const lib = openLibrary(":memory:");
+  const [id] = lib.subscribe([feed]);
+  const post = (name: string) =>
+    `<item><title>${name}</title><link>/shared?utm_source=${name}</link><description>Text of ${name}</description></item>`;
+  lib.saveFeed(id, rss(post("A") + post("B")));
+  lib.db.exec(
+    "UPDATE articles SET seen=1, saved=11, opened=12, published=13 WHERE title='A'",
+  );
+  const original = lib.articles().find((a) => a.saved);
+  lib.saveFeed(id, rss(post("C")));
+  lib.saveFeed(id, rss(post("C")));
+  expect(lib.articles()).toHaveLength(3);
+  expect(lib.articles().find((a) => a.saved)).toEqual(original);
+  expect(lib.db.query("SELECT body FROM articles WHERE saved>0").get()).toEqual(
+    {
+      body: "Text of A",
+    },
+  );
+  expect(lib.articles().find((a) => a.title === "C")).toMatchObject({
+    saved: 0,
+    seen: 0,
+    opened: 0,
+  });
+  lib.db.close();
+});
+
+test("pruning a sibling does not make its shared URL safe to reuse for a bookmark", () => {
+  const lib = openLibrary(":memory:");
+  const [id] = lib.subscribe([feed]);
+  const post = (name: string) =>
+    `<item><title>${name}</title><link>/shared</link></item>`;
+  lib.saveFeed(id, rss(post("A") + post("B")));
+  lib.db.exec("UPDATE articles SET published=1, saved=(title='A')");
+  const original = lib.articles().find((a) => a.saved);
+  const template = rss(post("Another"));
+  lib.saveFeed(id, {
+    ...template,
+    items: Array.from({ length: articleLimit }, (_, i) => ({
+      ...template.items[0],
+      link: feed.site + i,
+    })),
+  });
+  expect(lib.articles().some((a) => a.title === "B")).toBeFalse();
+  lib.saveFeed(id, rss(post("C")));
+  expect(lib.articles().find((a) => a.saved)).toEqual(original);
+  expect(lib.articles().find((a) => a.title === "C")?.saved).toBe(0);
+  lib.db.close();
+});
+
+test("local identifiers have a durable scope across empty same host replacements", () => {
+  const dir = mkdtempSync(join(tmpdir(), "feedreader-scope-"));
+  const path = join(dir, "test.sqlite");
+  try {
+    const lib = openLibrary(path);
+    const [id] = lib.subscribe([feed]);
+    const address = feed.url + "/other";
+    const story = (title: string, url: string) =>
+      parseFeed(
+        `<rss><channel><item><guid isPermaLink="false">1</guid><title>${title}</title><link>/${title}</link></item></channel></rss>`,
+        url,
+      );
+    lib.saveFeed(id, story("First", feed.url));
+    lib.db.exec("UPDATE articles SET seen=1, saved=2, opened=3, published=4");
+    const original = lib.articles()[0];
+    lib.saveFeed(id, { ...rss(""), url: address });
+    lib.db.close();
+    const reopened = openLibrary(path);
+    reopened.saveFeed(id, story("Second", address));
+    const second = reopened.articles().find((a) => a.title === "Second")!;
+    expect(second).toMatchObject({ seen: 0, saved: 0, opened: 0 });
+    reopened.saveFeed(id, story("Moved", address));
+    expect(reopened.articles()).toHaveLength(2);
+    expect(reopened.articles()).toContainEqual(original);
+    expect(reopened.articles().find((a) => a.id === second.id)?.title).toBe(
+      "Moved",
+    );
+    reopened.saveFeed(id, story("First", feed.url));
+    expect(reopened.articles()).toHaveLength(2);
+    expect(reopened.articles()).toContainEqual(original);
+    reopened.db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("prefixed Atom entries resolve links and images against their nearest XML base", () => {

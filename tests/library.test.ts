@@ -102,6 +102,16 @@ test("refresh preserves bookmarks and reading history and deduplicates entries",
   expect(
     (await app.request("/api/feeds/" + id, { headers, method: "DELETE" }))
       .status,
+  ).toBe(400);
+  expect(lib.articles()).toHaveLength(1);
+  expect(
+    (
+      await app.request("/api/feeds/" + id, {
+        headers,
+        method: "DELETE",
+        body: JSON.stringify({ original: lib.feed(id!) }),
+      })
+    ).status,
   ).toBe(200);
   expect(lib.articles()).toHaveLength(0);
   lib.db.close();
