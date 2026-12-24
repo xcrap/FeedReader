@@ -39,7 +39,7 @@ function inlinePhotos(id: number, body: string, cover: string) {
   const sources = new Map<string, string>();
   let embeddedCover = false;
   if (!body.includes("<feedreader-image"))
-    return { body, embeddedCover, sources };
+    return { body, embeddedCover, image: cover, sources };
   const $ = load(body, {}, false);
   $("feedreader-image").each((_, node) => {
     const placeholder = $(node);
@@ -64,7 +64,7 @@ function inlinePhotos(id: number, body: string, cover: string) {
     }
     placeholder.replaceWith(image);
   });
-  return { body: $.html(), embeddedCover, sources };
+  return { body: $.html(), embeddedCover, image: cover, sources };
 }
 
 export function mediaStore(lib: Library, loadImage = download) {
@@ -258,6 +258,64 @@ export function mediaStore(lib: Library, loadImage = download) {
       });
     });
   }
+  // Publishers often omit photo dimensions. The cached file knows them, so the
+  // reader can hold the exact space open. Never wait for a download here.
+  async function measure(url: string) {
+    const file = lookup.get(url);
+    if (!file) {
+      const failed = (retryAfter.get(url) ?? 0) > Date.now();
+      return { failed, size: undefined };
+    }
+    const size = await sharp(file.bytes)
+      .metadata()
+      .then(({ width, height }) => ({ width, height }))
+      .catch(() => undefined);
+    return { failed: false, size };
+  }
+  async function photoFrames({
+    body,
+    sources,
+  }: ReturnType<typeof inlinePhotos>) {
+    if (!sources.size) return body;
+    const $ = load(body, {}, false);
+    await Promise.all(
+      $("img")
+        .toArray()
+        .map(async (node) => {
+          const photo = $(node);
+          const key = photo.attr("src")!.split("/").pop()!;
+          const { failed, size } = await measure(sources.get(key)!);
+          // Keep the element. Saved reading positions count the blocks.
+          if (failed) photo.attr("hidden", "");
+          let width = Number(photo.attr("width"));
+          let height = Number(photo.attr("height"));
+          if (size) {
+            width ||= size.width;
+            height = Math.max(
+              1,
+              Math.round((width * size.height) / size.width),
+            );
+          }
+          // An explicit ratio also holds when the publisher's numbers are off.
+          if (width && height)
+            photo.attr({
+              width: String(width),
+              height: String(height),
+              style: `aspect-ratio:${width}/${height}`,
+            });
+        }),
+    );
+    return $.html();
+  }
+  async function story(id: number, full = false) {
+    const row = article(id, full);
+    if (!row) return;
+    const { embeddedCover, image } = row;
+    const body = await photoFrames(row);
+    if (!image || embeddedCover) return { body, embeddedCover };
+    const { failed, size } = await measure(image);
+    return { body, embeddedCover, cover: failed ? null : size };
+  }
   function response(data: Media | null) {
     return data
       ? new Response(new Uint8Array(data.bytes), {
@@ -355,5 +413,5 @@ export function mediaStore(lib: Library, loadImage = download) {
     await covers;
     if (recent.length) await warm();
   }
-  return { article, cached, thumbnail, icon, prepare, warm };
+  return { article, story, cached, thumbnail, icon, prepare, warm };
 }

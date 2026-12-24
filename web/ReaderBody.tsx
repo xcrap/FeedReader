@@ -17,10 +17,13 @@ import { api, Spinner, useDialogClosing, type Article } from "./common";
 import { Gallery, type BoardAction, type Slide } from "./Gallery";
 import { imageUrl } from "./images";
 import { downloadBody } from "./offline";
+import { failPhoto, preparePhoto, showPhoto } from "./photos";
 
 type ArticleBody = {
   body: string;
   embeddedCover: boolean;
+  // Null when the cover is known to be unavailable.
+  cover?: { width: number; height: number } | null;
   offlineFull?: boolean;
 };
 export type ReadingProgress = {
@@ -144,6 +147,8 @@ export function ReaderBody({
     if (!node || !scroller) return;
     const photos = Array.from(node.querySelectorAll<HTMLImageElement>("img"));
     photos.forEach((photo, i) => {
+      preparePhoto(photo);
+      if (photo.dataset.photo === "failed") return;
       photo.tabIndex = 0;
       photo.setAttribute("role", "button");
       photo.setAttribute(
@@ -230,7 +235,9 @@ export function ReaderBody({
 
   function viewPhoto(image: HTMLImageElement) {
     const photos = Array.from(
-      content.current!.querySelectorAll<HTMLImageElement>("img:not([hidden])"),
+      content.current!.querySelectorAll<HTMLImageElement>(
+        "img:not([hidden],[data-photo=failed])",
+      ),
     );
     const start = photos.indexOf(image);
     if (start < 0) return;
@@ -265,7 +272,13 @@ export function ReaderBody({
         </button>
       </div>
     );
-  if (!result) return <Spinner />;
+  if (!result)
+    return (
+      <div className="reader-loading">
+        <Spinner />
+      </div>
+    );
+  const { cover } = result;
   return (
     <>
       <div className="reader-actions">
@@ -308,9 +321,13 @@ export function ReaderBody({
       )}
       <div
         ref={content}
-        onErrorCapture={(event) => {
-          if (event.target instanceof HTMLImageElement)
-            event.target.hidden = true;
+        onLoadCapture={({ target }) => {
+          if (target instanceof HTMLImageElement)
+            void showPhoto(target, target.closest(".reading")!);
+        }}
+        onErrorCapture={({ target }) => {
+          if (target instanceof HTMLImageElement)
+            failPhoto(target, target.closest(".reading")!);
         }}
         onClick={(event) => {
           if (
@@ -332,14 +349,25 @@ export function ReaderBody({
           }
         }}
       >
-        {a.image && !result.embeddedCover && (
-          <img
+        {a.image && !result.embeddedCover && cover !== null && (
+          <div
             className="reader-cover"
-            src={imageUrl(a, "full")}
-            fetchPriority="high"
-            decoding="async"
-            alt=""
-          />
+            style={
+              cover && {
+                width: cover.width,
+                aspectRatio: `${cover.width}/${cover.height}`,
+                // The card is a centered crop, so it lines up with the photo.
+                backgroundImage: `url("${imageUrl(a, "card")}")`,
+              }
+            }
+          >
+            <img
+              src={imageUrl(a, "full")}
+              fetchPriority="high"
+              decoding="async"
+              alt=""
+            />
+          </div>
         )}
         {html && html.trim() !== "Comments" ? (
           <div className="prose" dangerouslySetInnerHTML={markup} />

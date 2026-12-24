@@ -66,11 +66,9 @@ export function reader(
       busy: sync.busy(),
     }),
   );
-  app.get("/api/articles/:id", (c) => {
-    const article = media.article(Number(c.req.param("id")));
-    if (!article) return c.notFound();
-    const { body, embeddedCover } = article;
-    return c.json({ body, embeddedCover });
+  app.get("/api/articles/:id", async (c) => {
+    const story = await media.story(Number(c.req.param("id")));
+    return story ? c.json(story) : c.notFound();
   });
   app.get("/api/images/:id", (c) => {
     const article = db

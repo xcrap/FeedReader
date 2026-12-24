@@ -12,7 +12,7 @@ Today, All articles and folders open with unread stories by default. Select **Ar
 
 Right click an article to open **Article actions** beside the pointer, or select the three dots to open the menu beside that button. You can save the story to a board, manage its offline copy or view its photo without opening the story.
 
-FeedReader prepares smaller covers for up to 2,400 images across subscriptions, even when the browser is closed. It keeps a private image cache in SQLite and trims it to 384 MiB and 14 days during refresh. The browser also preloads covers around each folder's reading position unless data saving is enabled. Opening an article starts loading its inline photos.
+FeedReader prepares smaller covers for up to 2,400 images across subscriptions, even when the browser is closed. It keeps a private image cache in SQLite and trims it to 384 MiB and 14 days during refresh. The browser also preloads covers around each folder's reading position unless data saving is enabled. Opening an article starts loading its inline photos. The reader holds each photo's space open, so the text stays in place while they arrive.
 
 Open **Folder preferences** beside a folder title to choose its layout, sort order, unread filter and whether scrolling marks stories as read. These settings apply to the folder and its individual feeds. FeedReader keeps a local copy and syncs folder settings, the last collection and reading positions through SQLite. **Continue reading** returns to the last unfinished article at the saved paragraph.
 

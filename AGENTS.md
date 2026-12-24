@@ -13,7 +13,7 @@ FeedReader is a private reader for a single Google Workspace user. The source re
 7. `src/health.ts` handles feed replacement previews. Protect the current address from stale refreshes and keep unavailable feeds editable without a network call.
 8. `src/subscriptions.ts` handles organization, pause, import previews and discovery. Keep recommendations local and require an explicit choice before subscribing.
 9. `src/reading.ts` owns article extraction, synced positions and moodboards. Initialize it before `src/collections.ts` so the SQLite FTS5 index includes full stories. Keep read state separate from muted and paused visibility.
-10. `web/collections.tsx` controls search, smart folders and mute rules. `web/ReaderBody.tsx` and `web/Gallery.tsx` manage articles and photos. `web/LibraryTools.tsx` handles boards and statistics.
+10. `web/collections.tsx` controls search, smart folders and mute rules. `web/ReaderBody.tsx` and `web/Gallery.tsx` manage articles and photos. `web/photos.ts` keeps each photo in a fixed frame so nothing on screen moves while images load. `web/LibraryTools.tsx` handles boards and statistics.
 11. `web/sync.ts` synchronizes reading state. `web/offline.ts` manages downloads and ordered replay. `tools/build.ts` generates the shell asset list for `web/worker.ts`. Offline access must honor session expiry and never serve a private response after an authentication rejection.
 
 ## Local workflow

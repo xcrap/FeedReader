@@ -128,9 +128,9 @@ export function readingRoutes(
           422,
         );
     }
-    const result = media.article(id, true);
+    const result = await media.story(id, true);
     if (!result) return c.json({ error: "Story unavailable." }, 404);
-    return c.json({ body: result.body, embeddedCover: result.embeddedCover });
+    return c.json(result);
   });
   app.get("/api/reading", (c) =>
     c.json({
