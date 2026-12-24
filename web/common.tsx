@@ -190,12 +190,10 @@ export function Picture({
   article,
   feed,
   priority,
-  preview,
 }: {
   article: Article;
   feed: Feed;
   priority: "high" | "auto" | "low";
-  preview?: () => void;
 }) {
   const src = imageUrl(article, "card");
   const [failed, setFailed] = useState<string>();
@@ -205,24 +203,14 @@ export function Picture({
       style={{ "--hue": (feed.id * 61) % 360 } as React.CSSProperties}
     >
       {article.image && failed !== src ? (
-        <>
-          <img
-            src={src}
-            alt=""
-            loading={priority === "low" ? "lazy" : "eager"}
-            decoding="async"
-            fetchPriority={priority}
-            onError={() => setFailed(src)}
-          />
-          {preview && (
-            <button
-              className="preview-cover"
-              aria-label={"View photo for " + article.title}
-              onClick={preview}
-              title="View photo"
-            />
-          )}
-        </>
+        <img
+          src={src}
+          alt=""
+          loading={priority === "low" ? "lazy" : "eager"}
+          decoding="async"
+          fetchPriority={priority}
+          onError={() => setFailed(src)}
+        />
       ) : (
         <span>{feed.title.slice(0, 1)}</span>
       )}

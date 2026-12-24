@@ -70,7 +70,7 @@ test("gallery swipes ignore short, diagonal and vertical movements", () => {
   expect(swipeDirection(-8, 100)).toBe(0);
 });
 
-test("five column grid renders accessible photo, article, alternative sources and save controls", () => {
+test("five column grid opens the article from its photo and renders alternative sources and save controls", () => {
   const html = renderToStaticMarkup(
     <>
       <Layout layout="grid5" change={noop} />
@@ -90,7 +90,9 @@ test("five column grid renders accessible photo, article, alternative sources an
   );
   expect(html).toContain("5 column grid view");
   expect(html).toContain("stories grid grid5");
-  expect(html).toContain("View photo for Winter light");
+  // The headline button covers the card, so nothing may sit over the photo.
+  expect(html).toMatch(/<div class="picture"[^>]*><img [^>]*><\/div>/);
+  expect(html).toContain("<h3><button>Winter light</button></h3>");
   expect(html).toContain("View 3 sources");
   expect(html).toContain("Article actions");
   expect(html).toContain('data-unread-id="8"');

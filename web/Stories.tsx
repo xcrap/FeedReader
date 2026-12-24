@@ -85,14 +85,7 @@ export function Story({
         setActions(!x && !y && trigger ? { x, y, trigger } : { x, y });
       }}
     >
-      {priority && (
-        <Picture
-          article={a}
-          feed={feed}
-          priority={priority}
-          preview={featured ? undefined : preview}
-        />
-      )}
+      {priority && <Picture article={a} feed={feed} priority={priority} />}
       <div className="story-text">
         <div className="byline">
           <SourceIcon feed={feed} />
