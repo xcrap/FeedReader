@@ -48,8 +48,11 @@ self.addEventListener("activate", (event) =>
     })(),
   ),
 );
-async function fallback(request: Request, url: URL) {
-  if (url.pathname === "/api/status") return Response.error();
+async function fallback(
+  request: Request,
+  url: URL,
+  missing = Response.error(),
+) {
   if (url.pathname === "/" || SHELL_ASSETS.includes(url.pathname)) {
     const shellCache = await caches.open(shell);
     return (
@@ -58,12 +61,21 @@ async function fallback(request: Request, url: URL) {
       )) ?? Response.error()
     );
   }
+  const story = /^\/api\/(?:articles|images)\/(\d+)(?:\/|$)/.exec(url.pathname);
+  if (!story && url.pathname !== "/api/me" && url.pathname !== "/api/library")
+    return missing;
+  if (!(await caches.has(downloads))) return missing;
   const cache = await caches.open(downloads);
   const account = await (await cache.match("/.feedreader/account"))?.json();
-  if (!account?.expires || account.expires <= Date.now()) {
+  // A first download writes its photos before the account. A missing photo
+  // must not delete that in-progress cache or make the partial copy readable.
+  if (!account) return missing;
+  if (!account.expires || account.expires <= Date.now()) {
     await caches.delete(downloads);
-    return Response.error();
+    return missing;
   }
+  if (story && !(await cache.match("/.feedreader/article/" + story[1])))
+    return new Response(null, { status: 404 });
   if (url.pathname === "/api/me")
     return Response.json({ ...account, offline: true });
   if (url.pathname === "/api/library") {
@@ -95,13 +107,13 @@ async function fallback(request: Request, url: URL) {
 self.addEventListener("fetch", (event) => {
   const req = event.request,
     url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== location.origin) return;
+  if (url.origin !== location.origin) return;
+  // Any API request may be the first to observe session revocation.
+  // Only explicitly supported GETs can use an offline response.
   if (
-    url.pathname !== "/" &&
-    !SHELL_ASSETS.includes(url.pathname) &&
-    !/^\/api\/(me$|status$|library$|articles\/\d+|images\/\d+)/.test(
-      url.pathname,
-    )
+    !url.pathname.startsWith("/api/") &&
+    (req.method !== "GET" ||
+      (url.pathname !== "/" && !SHELL_ASSETS.includes(url.pathname)))
   )
     return;
   event.respondWith(
@@ -113,24 +125,45 @@ self.addEventListener("fetch", (event) => {
         const cached = await (await caches.open(shell)).match(url.pathname);
         if (cached) return cached;
       }
+      // Older versions allowed these URLs to stay fresh in the browser's
+      // HTTP cache for a day. Always check with the server before reuse.
+      const revalidate =
+        req.method === "GET" &&
+        req.cache !== "no-store" &&
+        req.cache !== "reload" &&
+        /^\/api\/(images|icons|clips)\//.test(url.pathname);
       let response: Response;
       try {
-        response = await fetch(req);
+        response = revalidate
+          ? await fetch(req, { cache: "no-cache" })
+          : await fetch(req);
       } catch {
-        return fallback(req, url);
+        return req.method === "GET" ? fallback(req, url) : Response.error();
       }
       // Never replace an authentication refusal with a cached response,
       // including when the storage backend itself is unavailable.
-      if (response.status === 401 || response.status === 403) {
+      const account =
+        url.pathname === "/api/me" && response.ok
+          ? await response
+              .clone()
+              .json()
+              .catch(() => undefined)
+          : undefined;
+      if (
+        response.status === 401 ||
+        response.status === 403 ||
+        (url.pathname === "/api/logout" && response.ok) ||
+        account?.email === null
+      ) {
         await caches.delete(downloads).catch(() => {});
         await caches.delete(previousNamespace + "-downloads").catch(() => {});
       }
       if (
+        req.method === "GET" &&
         response.status === 404 &&
-        url.pathname.startsWith("/api/images/") &&
-        (await caches.has(downloads))
+        url.pathname.startsWith("/api/images/")
       ) {
-        return fallback(req, url);
+        return fallback(req, url, response);
       }
       return response;
     })(),

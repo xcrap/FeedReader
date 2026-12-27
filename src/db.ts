@@ -43,6 +43,8 @@ function migrate(db: Database) {
   db.transaction(() => {
     const column = db.query("SELECT 1 FROM pragma_table_info(?) WHERE name=?");
     db.exec(`
+      -- Retire the date-only index before opening any schema cursors.
+      DROP INDEX IF EXISTS latest;
       CREATE TABLE IF NOT EXISTS feeds(
         id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
         site TEXT NOT NULL, folder TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
@@ -102,7 +104,7 @@ function migrate(db: Database) {
       `);
     }
     db.exec(`
-      CREATE INDEX IF NOT EXISTS latest ON articles(published DESC);
+      CREATE INDEX IF NOT EXISTS by_publication ON articles(published DESC,id DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS by_guid ON articles(feedId,guidHost,guid) WHERE guid<>'';
       CREATE INDEX IF NOT EXISTS by_link ON articles(feedId,canonical);
     `);

@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import sharp from "sharp";
 import { openLibrary } from "../src/db";
 import { mediaStore } from "../src/media";
@@ -280,4 +283,94 @@ test("metadata scans share a bounded pool and only consider the latest 60 active
     58,
   );
   lib.db.close();
+});
+
+test("fragment links share one metadata request and retain their original anchors", async () => {
+  const lib = library(30);
+  lib.db.exec(
+    "UPDATE articles SET link='https://example.org/post#'||id, image='',snippet=''",
+  );
+  const before = lib.articles();
+  const calls: string[] = [];
+  const media = mediaStore(lib, async (url) => {
+    calls.push(url);
+    return {
+      url,
+      type: "text/html",
+      body: Buffer.from('<meta name="description" content="One page">'),
+    };
+  });
+  await Promise.all([media.prepare(), media.prepare()]);
+  expect(calls).toEqual(["https://example.org/post"]);
+  expect(lib.articles()).toEqual(
+    before.map((article) => ({ ...article, snippet: "One page" })),
+  );
+  lib.db.close();
+});
+
+test("metadata never retains oversized publisher image URLs", async () => {
+  const lib = library(1);
+  lib.db.exec("UPDATE articles SET image='',snippet=''");
+  const calls: string[] = [];
+  const media = mediaStore(lib, async (url) => {
+    calls.push(url);
+    return {
+      url,
+      type: "text/html",
+      body: Buffer.from(
+        '<meta property="og:image" content="/' +
+          "x".repeat(4096) +
+          '"><meta name="description" content="Story">',
+      ),
+    };
+  });
+  await media.prepare();
+  await media.prepare();
+  expect(calls).toHaveLength(2);
+  for (const item of lib.articles())
+    expect(item).toMatchObject({ image: "", snippet: "Story" });
+  lib.db.close();
+});
+
+test("upgrading the publication index preserves tied entries and saved state", () => {
+  const dir = mkdtempSync(join(tmpdir(), "feed-index-"));
+  const path = join(dir, "test.sqlite");
+  let lib = openLibrary(path);
+  try {
+    const url = "https://example.org/feed";
+    const [id] = lib.subscribe([
+      { title: "Example", site: "", folder: "Reader", url },
+    ]);
+    lib.saveFeed(
+      id!,
+      parseFeed(
+        "<rss><channel><item><link>/one</link></item><item><link>/two</link></item></channel></rss>",
+        url,
+      ),
+    );
+    lib.db.exec(
+      "UPDATE articles SET seen=1,opened=2,saved=3; DROP INDEX IF EXISTS by_publication; CREATE INDEX IF NOT EXISTS latest ON articles(published DESC)",
+    );
+    const before = lib.articles();
+    lib.db.close();
+    lib = openLibrary(path);
+    expect(lib.articles()).toEqual(before);
+    expect(
+      lib.db
+        .query(
+          "SELECT name FROM pragma_index_info('by_publication') ORDER BY seqno",
+        )
+        .all(),
+    ).toEqual([{ name: "published" }, { name: "id" }]);
+    expect(
+      lib.db
+        .query(
+          "SELECT 1 FROM sqlite_master WHERE type='index' AND name='latest'",
+        )
+        .get(),
+    ).toBeNull();
+  } finally {
+    lib.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

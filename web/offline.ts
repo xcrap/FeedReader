@@ -115,6 +115,60 @@ export function localLibrary(
   // the stored queue may still be in flight in the optimistic workspace.
   return rows.sort((a, b) => b.published - a.published || b.id - a.id);
 }
+const sameState = (a: ArticleState, b: ArticleState) =>
+  a.saved === b.saved && a.seen === b.seen && a.opened === b.opened;
+
+// Persist changes made on another device. Only touch changed metadata on a
+// fresh online snapshot. Preserve the explicitly downloaded text and photo.
+export async function syncDownloadedState(
+  copies: Map<number, Download>,
+  articles: Article[],
+) {
+  if (!copies.size) return copies;
+  const changes: ArticleState[] = [];
+  for (const { id, seen, saved, opened } of articles) {
+    const copy = copies.get(id);
+    if (!copy) continue;
+    const state = { id, seen, saved, opened };
+    if (!sameState(copy.article, state)) changes.push(state);
+  }
+  if (!changes.length) return copies;
+  const queued = new Set(offlineActions().flatMap((change) => change.ids));
+  let next = copies;
+  try {
+    if (!(await caches.has(downloads))) return copies;
+    const cache = await caches.open(downloads);
+    const reconcile = async (state: ArticleState) => {
+      const { id } = state;
+      if (queued.has(id)) return;
+      const previous = copies.get(id)!;
+      const update = async () => {
+        const row = await (await cache.match(entry(id)))?.json();
+        if (!row?.article) return;
+        // A tab may have acted while this snapshot was in flight. Compare
+        // inside the write lock so a stale response cannot undo its choice.
+        if (!sameState(row.article, state)) {
+          if (!sameState(row.article, previous.article)) return;
+          Object.assign(row.article, state);
+          await cache.put(entry(id), Response.json(row));
+        }
+        if (next === copies) next = new Map(copies);
+        next.set(id, {
+          ...previous,
+          article: { ...previous.article, ...state },
+        });
+      };
+      if (navigator.locks) await navigator.locks.request(entry(id), update);
+      else await update();
+    };
+    for (let i = 0; i < changes.length; i += 8)
+      await Promise.allSettled(changes.slice(i, i + 8).map(reconcile));
+  } catch {
+    // Unavailable storage should not prevent online reading.
+  }
+  return next;
+}
+
 async function remove(cache: Cache, id: number) {
   const match = new RegExp("^/api/(articles|images)/" + id + "(/|$)");
   for (const req of await cache.keys())

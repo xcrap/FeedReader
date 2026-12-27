@@ -9,6 +9,17 @@ type Status = {
 };
 
 export type Update = Status & { library?: Library };
+export type LibraryResponse = Library & Status;
+
+export function libraryUpdate({
+  revisions,
+  offline,
+  busy,
+  feeds,
+  articles,
+}: LibraryResponse): Update {
+  return { revisions, offline, busy, library: { feeds, articles, busy } };
+}
 
 // The worker only constructs a private offline library for /api/library.
 // A status check cannot substitute for that snapshot when we go offline.
@@ -21,8 +32,5 @@ export async function pollLibrary(previous?: Revisions): Promise<Update> {
       if (!(error instanceof TypeError)) throw error;
     }
   }
-  const { revisions, offline, busy, feeds, articles } = await api<
-    Library & Status
-  >("library");
-  return { revisions, offline, busy, library: { feeds, articles, busy } };
+  return libraryUpdate(await api<LibraryResponse>("library"));
 }

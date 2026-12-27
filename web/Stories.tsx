@@ -38,7 +38,7 @@ import {
 } from "./common";
 import "./reader.css";
 import { Gallery, coverSlides, type BoardAction } from "./Gallery";
-import { ReaderBody, type ReadingProgress } from "./ReaderBody";
+import { ReaderBody, prosePositions, type ReadingProgress } from "./ReaderBody";
 import type { DownloadAction } from "./offline";
 export { StoryList } from "./StoryList";
 
@@ -264,36 +264,45 @@ export function Reader({
   const [failed, setFailed] = useState(false);
   const [focus, setFocus] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
-  const anchor = useRef<{ node: HTMLElement; offset: number } | undefined>(
-    undefined,
-  );
+  const restore = useRef<(() => void) | undefined>(undefined);
   function toggleFocus() {
     const root = scroll.current;
-    if (root && root.scrollTop > 0) {
-      const top = root.getBoundingClientRect().top;
-      const node = Array.from(
-        root.querySelectorAll<HTMLElement>(".prose > *"),
-      ).find((node) => node.getBoundingClientRect().bottom > top + 14);
-      if (node && node.getBoundingClientRect().top <= top + 14)
-        anchor.current = {
-          node,
-          offset: node.getBoundingClientRect().top - top,
+    const prose = root?.querySelector<HTMLElement>(".prose");
+    if (root && prose && root.scrollTop > 0) {
+      // Focus mode changes the line length and hides the reader actions.
+      // Keep the same paragraph or fraction of continuous text at the top.
+      const positions = prosePositions(prose);
+      const top = () => root.getBoundingClientRect().top;
+      const position = positions.at(top() + 14);
+      const before = positions.top(position);
+      if (root.scrollHeight - root.clientHeight - root.scrollTop <= 2)
+        restore.current = () => {
+          root.scrollTop = root.scrollHeight;
         };
+      else if (before !== undefined) {
+        const offset = before - top();
+        restore.current = () => {
+          const after = positions.top(position);
+          if (after !== undefined) root.scrollTop += after - top() - offset;
+        };
+      }
     }
     setFocus((on) => !on);
   }
   useLayoutEffect(() => {
     const root = scroll.current;
-    const ref = anchor.current;
-    anchor.current = undefined;
     if (!root) return;
     initialDialogFocus(root);
-    if (ref && root.contains(ref.node))
-      root.scrollTop +=
-        ref.node.getBoundingClientRect().top -
-        root.getBoundingClientRect().top -
-        ref.offset;
-    if (focus) root.focus({ preventScroll: true });
+    restore.current?.();
+    restore.current = undefined;
+    // Switching stories replaces the focused text region. Leaving focus on
+    // the body sends PageDown to the timeline underneath the modal.
+    if (
+      focus ||
+      document.activeElement === document.body ||
+      document.activeElement?.matches(".focus-reader")
+    )
+      root.focus({ preventScroll: true });
   }, [focus, a.id]);
   useEffect(() => {
     setCopied(false);

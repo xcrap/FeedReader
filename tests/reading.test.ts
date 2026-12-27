@@ -231,6 +231,10 @@ test("a photo clip and note survive feed removal and a nonempty board cannot be 
     source: news.title,
   });
   const image = await request("clips/1/photo");
+  expect(image.headers.get("Cache-Control")).toBe(
+    "private, no-cache, must-revalidate",
+  );
+  expect(image.headers.get("ETag")).toBeTruthy();
   expect(image.headers.get("content-type")).toBe("image/webp");
   expect(await image.text()).toBe("photo");
   expect((await request("clips/1", "DELETE")).status).toBe(200);

@@ -51,12 +51,10 @@ function validators(
   const modified = headers["last-modified"] ?? previous?.modified ?? "";
   const tag = /^(?:W\/)?"[!#-~\x80-\xff]{0,1024}"$/.test(etag) ? etag : "";
   const date = httpDate(modified);
-  if ((!tag && !Number.isFinite(date)) || url.length > 4096) return;
-  return {
-    url,
-    etag: tag,
-    modified: Number.isFinite(date) ? new Date(date).toUTCString() : "",
-  };
+  // A date ahead of the clock can hide updates until the date catches up.
+  const last = date <= Date.now() ? new Date(date).toUTCString() : "";
+  if ((!tag && !last) || url.length > 4096) return;
+  return { url, etag: tag, modified: last };
 }
 
 export class HttpFailure extends Error {
@@ -95,7 +93,8 @@ export async function download(
   const transport = url.protocol === "https:" ? https : http;
   // A redirect may lead to a different resource on the same host. Never
   // forward a validator to anything but the exact resource that issued it.
-  const match = previous?.url === clean ? previous : undefined;
+  const match =
+    previous?.url === clean ? validators(clean, {}, previous) : undefined;
   return new Promise((resolve, reject) => {
     const req = transport.get(
       {
@@ -139,12 +138,18 @@ export async function download(
           );
         }
         if (status !== 200 || Number(res.headers["content-length"]) > limit) {
-          reject(
-            status === 200
-              ? new Error("File too large")
-              : new HttpFailure(status, res.headers["retry-after"]),
-          );
-          return res.destroy();
+          res.destroy();
+          if (status === 200) return reject(new Error("File too large"));
+          const failure = new HttpFailure(status, res.headers["retry-after"]);
+          // Some publishers reject stale conditions instead of sending the
+          // changed feed. Retry just this resource once without a validator.
+          if (
+            status === 412 &&
+            (match?.etag || match?.modified) &&
+            !failure.retryAt
+          )
+            return resolve(download(clean, limit, redirects));
+          return reject(failure);
         }
         const chunks: Buffer[] = [];
         let size = 0;

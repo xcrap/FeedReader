@@ -105,6 +105,70 @@ test("304 checks health without rewriting the last batch or losing a saved artic
   lib.db.close();
 });
 
+test("future Last-Modified timestamps cannot suppress newer articles", async () => {
+  const lib = openLibrary(":memory:");
+  const [id] = lib.subscribe([source]);
+  const sync = synchronizer(lib);
+  const future = new Date(Date.now() + 86400000).toUTCString();
+  await publisher(
+    [[200, { "last-modified": future }], [200]],
+    async (requests) => {
+      await sync.start();
+      expect(lib.db.query("SELECT modified FROM feed_checks").get()).toBeNull();
+      // A prior release could have already stored a date from a skewed host.
+      lib.setCheck(lib.feed(id!)!, {
+        url: source.url,
+        etag: "",
+        modified: future,
+      });
+      await sync.start();
+      expect(requests[1]!.headers).not.toHaveProperty("If-Modified-Since");
+    },
+  );
+  lib.db.close();
+});
+
+test("a publisher rejecting a conditional check gets one unconditional retry", async () => {
+  const lib = openLibrary(":memory:");
+  const [id] = lib.subscribe([source]);
+  const sync = synchronizer(lib);
+  await publisher(
+    [[200, validators], [412], [200, {}, xml.replace("One", "Updated")], [412]],
+    async (requests) => {
+      await sync.start();
+      await sync.start();
+      expect(lib.feed(id!)?.error).toBe("");
+      expect(requests[1]!.headers).toMatchObject(conditions);
+      expect(requests[2]!.headers).not.toHaveProperty("If-None-Match");
+      expect(requests[2]!.headers).not.toHaveProperty("If-Modified-Since");
+      expect(lib.articles()[0]?.title).toBe("Updated");
+      await sync.start();
+      expect(lib.feed(id!)?.error).toContain("412");
+      expect(requests).toHaveLength(4);
+    },
+  );
+  lib.db.close();
+});
+
+test("a rejected conditional check obeys a publisher requested delay", async () => {
+  const lib = openLibrary(":memory:");
+  lib.subscribe([source]);
+  await publisher(
+    [
+      [200, validators],
+      [412, { "retry-after": "86400" }],
+    ],
+    async (requests) => {
+      const sync = synchronizer(lib);
+      await sync.start();
+      await sync.start();
+      expect(requests).toHaveLength(2);
+      expect(dueFeedIds(lib, Date.now() + 13 * 3600000)).toEqual([]);
+    },
+  );
+  lib.db.close();
+});
+
 test("redirects send validators only to the exact previous resource", async () => {
   const moved = { location: "https://other.invalid/new" };
   const lib = openLibrary(":memory:");
@@ -294,6 +358,33 @@ test("explicit Atom text preserves examples without interpreting tags or discove
   expect(three!.title).toBe("Photo");
   expect(three!.image).toBe("https://example.invalid/c.jpg");
   expect(three!.body).not.toContain("bad()");
+});
+
+test("implicit Atom text preserves examples while untyped HTML articles stay readable", () => {
+  const parsed = parseFeed(
+    `<feed xmlns="http://www.w3.org/2005/Atom">
+      <title>Using &lt;div&gt; tags</title>
+      <entry><id>one</id><title>Inside &lt;section&gt;</title>
+        <summary>Use &lt;img src="/literal.jpg"&gt; only.</summary></entry>
+      <entry><id>two</id><content><![CDATA[<p>Photo <img src="/cover.jpg"></p>]]></content></entry>
+      <entry><id>three</id><content type="text"><![CDATA[<p>Code <img src="/code.jpg"></p>]]></content></entry>
+    </feed>`,
+    source.url,
+  );
+  expect(parsed.title).toBe("Using <div> tags");
+  expect(parsed.items[0]).toMatchObject({
+    title: "Inside <section>",
+    snippet: 'Use <img src="/literal.jpg"> only.',
+    image: "",
+  });
+  expect(parsed.items[1]).toMatchObject({
+    snippet: "Photo",
+    image: "https://example.invalid/cover.jpg",
+  });
+  expect(parsed.items[2]).toMatchObject({
+    snippet: '<p>Code <img src="/code.jpg"></p>',
+    image: "",
+  });
 });
 
 test("refresh repairs only a legacy cover matching the exact literal Atom example", () => {

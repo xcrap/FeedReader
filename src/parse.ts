@@ -100,7 +100,7 @@ export function exportOpml(feeds: Subscription[]) {
 }
 
 export const photoLimit = 40;
-function photoUrl(base: string, ...sources: (string | undefined)[]) {
+export function photoUrl(base: string, ...sources: (string | undefined)[]) {
   for (const source of sources) {
     const url = webUrl(source, base);
     if (
@@ -273,7 +273,12 @@ export function parseFeed(xml: string, base: string) {
     const type = node.attr("type")?.split(";")[0]?.trim().toLowerCase();
     if (type === "xhtml") return node.html() ?? "";
     const text = node.text().trim();
-    if (atom && (type === "text" || type === "text/plain")) {
+    if (!atom) return text;
+    // Atom defaults to text. Keep accepting untyped HTML from publishers
+    // sending a formatted fragment or a standalone image as the article.
+    const implicitText =
+      !type && !/^<img\b[^<>]*\bsrc\s*=|<\/[a-z][\w-]*\s*>/i.test(text);
+    if (implicitText || type === "text" || type === "text/plain") {
       if (text) literal?.(text);
       return Bun.escapeHTML(text);
     }

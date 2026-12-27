@@ -145,7 +145,7 @@ export function duplicateGroups(stories: StoryKey[]) {
   return [...groups.values()];
 }
 
-export function collectionRoutes(lib: Library) {
+export function collectionRoutes(lib: Library, library?: () => unknown) {
   const { db } = lib;
   const app = new Hono();
   const full = !!db
@@ -400,6 +400,27 @@ export function collectionRoutes(lib: Library) {
   app.get("/api/collections", async (c) =>
     c.json(await indexedSnapshot(collectionSnapshot)),
   );
+  // During a refresh, separate reads can repeatedly straddle a feed commit.
+  // Only the retry needs the library, filters and active query in one snapshot.
+  if (library) {
+    const snapshot = db.transaction((filter: SearchFilter | null) => {
+      if (filter?.text && dirty.get()) return;
+      const filters = collectionSnapshot();
+      if (!filters) return;
+      return {
+        filters,
+        ids: filter ? matches(filter) : undefined,
+        library: library(),
+      };
+    });
+    app.post("/api/collections/snapshot", async (c) => {
+      const input = await c.req.json();
+      const filter = filterInput(input?.search);
+      if (input?.search !== undefined && !filter)
+        return c.json({ error: "Check your keywords and date range." }, 400);
+      return c.json(await indexedSnapshot(() => snapshot(filter)));
+    });
+  }
   app.post("/api/collections", async (c) => {
     const input = await c.req.json();
     const filter = filterInput(input?.filter);

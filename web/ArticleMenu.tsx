@@ -64,7 +64,15 @@ export function ArticleMenu({
     const resize = new ResizeObserver(place);
     resize.observe(menu);
     const close = () => dismiss(undefined);
+    const openedAt = anchor.trigger?.getBoundingClientRect();
     const outside = (e: Event) => {
+      // Focusing a distant row can queue a scroll event before Enter opens
+      // its menu. Only dismiss if the trigger actually moved afterward.
+      if (e.type === "scroll" && openedAt) {
+        const bounds = anchor.trigger?.getBoundingClientRect();
+        if (bounds?.top === openedAt.top && bounds.right === openedAt.right)
+          return;
+      }
       const node = e.target as Node;
       if (
         !menu.contains(node) &&
@@ -91,6 +99,29 @@ export function ArticleMenu({
       role="menu"
       aria-label="Article actions"
       onContextMenu={(e) => e.preventDefault()}
+      onClickCapture={(event) => {
+        if (
+          !(event.target instanceof Element) ||
+          !event.target.closest("button")
+        )
+          return;
+        // Put focus back before a command removes the menu or opens a modal.
+        // Mark read can also remove the entire row from an unread list.
+        const trigger = anchor.trigger;
+        if (!trigger) return;
+        const row = trigger.closest("article");
+        const next = row?.nextElementSibling ?? row?.previousElementSibling;
+        const page = trigger.closest("main");
+        trigger.focus({ preventScroll: true });
+        requestAnimationFrame(() => {
+          if (trigger.isConnected || document.activeElement !== document.body)
+            return;
+          const headline = next?.isConnected
+            ? next.querySelector<HTMLButtonElement>("h3 button")
+            : null;
+          (headline ?? page)?.focus({ preventScroll: true });
+        });
+      }}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Escape" || e.key === "Tab") {

@@ -1,19 +1,43 @@
 import sharp from "sharp";
 import { load } from "cheerio";
 import { download, webUrl } from "./network";
-import { photoLimit } from "./parse";
+import { photoLimit, photoUrl } from "./parse";
 import type { Library, Feed } from "./db";
 import { pool } from "./sync";
+
+// A 304 saves the transfer without letting the HTTP cache skip the session
+// and article checks. Offline access is managed separately by the worker.
+export function privateImage(
+  file: { bytes: Uint8Array; type: string } | null,
+  ifNoneMatch?: string,
+) {
+  if (!file) return new Response(null, { status: 404 });
+  const etag = '"' + Bun.hash(file.bytes).toString(36) + '"';
+  const headers = {
+    "Content-Type": file.type,
+    "Cache-Control": "private, no-cache, must-revalidate",
+    "X-Content-Type-Options": "nosniff",
+    ETag: etag,
+  };
+  if (
+    ifNoneMatch?.split(",").some((tag) => {
+      const value = tag.trim();
+      return value === "*" || value === etag || value === "W/" + etag;
+    })
+  )
+    return new Response(null, { status: 304, headers });
+  return new Response(new Uint8Array(file.bytes), { headers });
+}
 
 async function preview(link: string, fetchPage: typeof download) {
   const { body, url, type } = await fetchPage(link, 2_500_000);
   if (type !== "text/html") return;
   const $ = load(body.toString());
-  const image = webUrl(
+  const image = photoUrl(
+    url,
     $('meta[property="og:image"],meta[name="twitter:image"]')
       .first()
       .attr("content"),
-    url,
   );
   const snippet = (
     $('meta[property="og:description"],meta[name="description"]')
@@ -306,25 +330,15 @@ export function mediaStore(lib: Library, loadImage = download) {
     const { failed, size } = await measure(image);
     return { body, embeddedCover, cover: failed ? null : size };
   }
-  function response(data: Media | null) {
-    return data
-      ? new Response(new Uint8Array(data.bytes), {
-          headers: {
-            "Content-Type": data.type,
-            "Cache-Control": "private, max-age=86400",
-            "X-Content-Type-Options": "nosniff",
-          },
-        })
-      : new Response(null, { status: 404 });
+  async function cached(url: string, ifNoneMatch?: string) {
+    return privateImage(await original(url), ifNoneMatch);
   }
-  async function cached(url: string, icon = false) {
-    return response(await original(url, icon));
+  async function thumbnail(url: string, ifNoneMatch?: string) {
+    return privateImage(await card(url), ifNoneMatch);
   }
-  async function thumbnail(url: string) {
-    return response(await card(url));
-  }
-  function icon(f: Feed) {
-    return cached(new URL("/favicon.ico", f.site || f.url).href, true);
+  async function icon(f: Feed, ifNoneMatch?: string) {
+    const url = new URL("/favicon.ico", f.site || f.url).href;
+    return privateImage(await original(url, true), ifNoneMatch);
   }
 
   // This queue belongs to the server, independent of the selected folder or
@@ -380,13 +394,16 @@ export function mediaStore(lib: Library, loadImage = download) {
     });
     return warming;
   }
-  // Keep the 60 story window *before* excluding stories with covers.
-  const candidates = lib.db.query<{ id: number; link: string }, [number]>(`
+  // Walk the publication index, stopping at 60 active entries before
+  // excluding covers. The age cutoff also bounds scans of paused feeds.
+  type Candidate = { id: number; link: string };
+  const candidates = lib.db.query<Candidate, [number]>(`
     SELECT id, link FROM (
-      SELECT id, link, published, image FROM articles
-      WHERE feedId IN (SELECT id FROM feeds WHERE paused=0)
-      ORDER BY published DESC, id DESC LIMIT 60
-    ) WHERE link<>'' AND image='' AND published>?`);
+      SELECT a.id, a.link, a.image FROM articles a
+      JOIN feeds f ON f.id=a.feedId
+      WHERE f.paused=0 AND a.published>?
+      ORDER BY a.published DESC, a.id DESC LIMIT 60
+    ) WHERE link<>'' AND image=''`);
   const applyPreview = lib.db.query(`
     UPDATE articles SET image=?1,snippet=COALESCE(NULLIF(snippet,''),?2)
     WHERE id=?3 AND link=?4 AND image='' AND (?1<>'' OR (snippet='' AND ?2<>''))
@@ -400,13 +417,16 @@ export function mediaStore(lib: Library, loadImage = download) {
   >();
   async function preparePreviews() {
     let newCovers = false;
-    const links = new Map<string, number[]>();
-    for (const { id, link } of candidates.all(Date.now() - 2 * 86400000)) {
-      const ids = links.get(link) ?? [];
-      ids.push(id);
-      links.set(link, ids);
+    const links = new Map<string, Candidate[]>();
+    for (const row of candidates.all(Date.now() - 2 * 86400000)) {
+      // Fragments identify distinct articles, but use the same HTTP resource.
+      const resource = webUrl(row.link);
+      if (!resource || resource.length > 4096) continue;
+      const group = links.get(resource) ?? [];
+      group.push(row);
+      links.set(resource, group);
     }
-    await pool([...links], 3, async ([link, ids]) => {
+    await pool([...links], 3, async ([link, group]) => {
       let entry = previews.get(link);
       if (!entry || entry.expires <= Date.now()) {
         try {
@@ -421,10 +441,14 @@ export function mediaStore(lib: Library, loadImage = download) {
         previews.set(link, entry);
       }
       if (entry.result)
-        for (const id of ids)
+        for (const row of group)
           if (
-            applyPreview.run(entry.result.image, entry.result.snippet, id, link)
-              .changes &&
+            applyPreview.run(
+              entry.result.image,
+              entry.result.snippet,
+              row.id,
+              row.link,
+            ).changes &&
             entry.result.image
           )
             newCovers = true;

@@ -104,6 +104,10 @@ export function auth(
   });
   app.get("/api/me", (c) => {
     const expires = sessionExpiry(c);
+    // Older builds let browsers reuse private images for a day, including
+    // on devices where the offline worker was never installed. Clear only
+    // the HTTP cache, leaving unrelated site settings and cookies alone.
+    if (!expires) c.header("Clear-Site-Data", '"cache"');
     return c.json(
       expires ? { email, name: env.DISPLAY_NAME, expires } : { email: null },
     );
@@ -173,7 +177,10 @@ export function auth(
     }
   });
   app.use("/api/*", async (c, next) => {
-    if (!sessionExpiry(c)) return c.json({ error: "Sign in required" }, 401);
+    if (!sessionExpiry(c)) {
+      c.header("Clear-Site-Data", '"cache"');
+      return c.json({ error: "Sign in required" }, 401);
+    }
     await next();
   });
   app.post("/api/logout", (c) => {
@@ -183,6 +190,7 @@ export function auth(
         digest(getCookie(c, session) || getCookie(c, previousSession) || ""),
       );
     deleteCookie(c, session, options);
+    c.header("Clear-Site-Data", '"cache"');
     if (getCookie(c, previousSession))
       deleteCookie(c, previousSession, options);
     return c.json({ ok: true });

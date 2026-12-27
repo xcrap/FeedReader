@@ -304,6 +304,7 @@ test("collection routes require a signed in session in the reader", async () => 
   for (const [path, method] of [
     ["", "GET"],
     ["/search", "POST"],
+    ["/snapshot", "POST"],
     ["", "POST"],
     ["/1", "PATCH"],
     ["/1", "DELETE"],

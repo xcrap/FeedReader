@@ -26,7 +26,11 @@ const site = await Bun.build({
   ],
 });
 if (!site.success) throw new AggregateError(site.logs, "Web build failed");
-const assets = site.outputs.map((f) => "/" + basename(f.path));
+// Forma references its flag sheet even when no flag is rendered. Keep it
+// available on demand without downloading it on every offline installation.
+const assets = site.outputs
+  .map((f) => "/" + basename(f.path))
+  .filter((name) => !/^\/flags-[\w-]+\.svg$/.test(name));
 const worker = await Bun.build({
   entrypoints: ["web/worker.ts"],
   target: "browser",
@@ -36,4 +40,4 @@ const worker = await Bun.build({
 });
 if (!worker.success)
   throw new AggregateError(worker.logs, "Offline build failed");
-console.log("Built", assets.length, "web assets and offline worker");
+console.log("Built", assets.length, "offline shell assets and worker");

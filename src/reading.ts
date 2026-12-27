@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import type { Library } from "./db";
-import type { mediaStore } from "./media";
+import { privateImage, type mediaStore } from "./media";
 import { download } from "./network";
 import { articleHtml } from "./parse";
 
@@ -239,12 +239,10 @@ export function readingRoutes(
       )
       .get(Number(c.req.param("id")));
     if (!file?.photo) return c.notFound();
-    return new Response(new Uint8Array(file.photo), {
-      headers: {
-        "Content-Type": "image/webp",
-        "Cache-Control": "private, max-age=86400",
-      },
-    });
+    return privateImage(
+      { bytes: file.photo, type: "image/webp" },
+      c.req.header("If-None-Match"),
+    );
   });
   app.post("/api/clips", async (c) => {
     const input = await c.req.json();

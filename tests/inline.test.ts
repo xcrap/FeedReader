@@ -78,9 +78,32 @@ test("reader serves only the photos belonging to the authenticated article", asy
   lib.db
     .query("INSERT INTO media VALUES (?,?,?,?)")
     .run("card:" + url, Buffer.from("thumbnail"), "image/webp", Date.now());
-  const card = await request(`/api/images/${id}?size=card&v=${version}`);
-  expect(card.headers.get("Cache-Control")).toBe("private, max-age=86400");
+  const cardPath = `/api/images/${id}?size=card&v=${version}`;
+  const card = await request(cardPath);
+  expect(card.headers.get("Cache-Control")).toBe(
+    "private, no-cache, must-revalidate",
+  );
   expect(await card.text()).toBe("thumbnail");
+  const tag = card.headers.get("ETag")!;
+  expect(tag).toMatch(/^"[0-9a-z]+"$/);
+  const conditional = () =>
+    app.request(cardPath, {
+      headers: { ...headers, "If-None-Match": '"old", W/' + tag },
+    });
+  const unchanged = await conditional();
+  expect(unchanged.status).toBe(304);
+  expect(unchanged.headers.get("ETag")).toBe(tag);
+  expect(await unchanged.text()).toBe("");
+  expect(
+    (await app.request(cardPath, { headers: { "If-None-Match": tag } })).status,
+  ).toBe(401);
+  lib.db
+    .query("UPDATE media SET bytes=? WHERE url=?")
+    .run(Buffer.from("updated"), "card:" + url);
+  const updated = await conditional();
+  expect(updated.status).toBe(200);
+  expect(updated.headers.get("ETag")).not.toBe(tag);
+  expect(await updated.text()).toBe("updated");
   const path = $("figure img").attr("src")!;
   expect(path).toMatch(/^\/api\/images\/\d+\/[a-z0-9]+$/);
   expect((await app.request(path)).status).toBe(401);
@@ -99,6 +122,7 @@ test("reader serves only the photos belonging to the authenticated article", asy
   expect(lib.articles()[0]).toMatchObject({ seen: 0, opened: 0 });
 
   lib.saveFeed(feedId!, entry('<img src="replacement.jpg">'));
+  expect((await conditional()).status).toBe(404);
   expect((await library()).articles[0]!.imageVersion).not.toBe(version);
   for (const size of ["card", "full"]) {
     const stale = await request(`/api/images/${id}?size=${size}&v=${version}`);

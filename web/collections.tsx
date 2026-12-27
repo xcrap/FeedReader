@@ -40,6 +40,7 @@ import {
   type Feed,
 } from "./common";
 import type { Collections, Rule, SearchFilter } from "../src/collections";
+import { libraryUpdate, type LibraryResponse } from "./poll";
 import {
   activeStories,
   blankFilter,
@@ -76,6 +77,28 @@ async function findCandidates(filter: SearchFilter) {
   return { ids: new Set(ids), revision };
 }
 
+async function loadFilters(active: Search | undefined, together: boolean) {
+  if (together) {
+    const { filters, ids, library } = await api<{
+      filters: Collections;
+      ids?: number[];
+      library: LibraryResponse;
+    }>("collections/snapshot", "POST", {
+      search: active && searchCandidates(active.filter),
+    });
+    return {
+      result: filters,
+      matches: ids && { ids: new Set(ids), revision: filters.revision },
+      snapshot: libraryUpdate(library),
+    };
+  }
+  const [result, matches] = await Promise.all([
+    api<Collections>("collections"),
+    active ? findCandidates(active.filter) : undefined,
+  ]);
+  return { result, matches, snapshot: undefined };
+}
+
 export function useCollections(
   feeds: Feed[],
   articles: Article[],
@@ -97,18 +120,14 @@ export function useCollections(
     activeSearch.current = view === "advanced" ? search : undefined;
   }, [view, search]);
   // Stage filters without exposing them against a different library snapshot.
-  async function prepare() {
+  async function prepare(together = false) {
     const current = ++version.current;
     try {
       const active = activeSearch.current;
-      const [result, matches] = await Promise.all([
-        api<Collections>("collections"),
-        active
-          ? findCandidates(active.filter).catch(() => undefined)
-          : undefined,
-      ]);
+      const { result, matches, snapshot } = await loadFilters(active, together);
       if (current !== version.current) return;
       return {
+        snapshot,
         revision: result.revision,
         consistent:
           !active || (!!matches && matches.revision === result.revision),
@@ -120,9 +139,7 @@ export function useCollections(
             setSearch((prev) =>
               prev === active ? { ...active, ids: matches.ids } : prev,
             );
-          setProblem(
-            !!active && (!matches || matches.revision !== result.revision),
-          );
+          setProblem(false);
           return result;
         },
       };

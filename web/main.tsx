@@ -115,6 +115,7 @@ import {
   logoutKey,
   type Download,
   downloaded,
+  syncDownloadedState,
   changeDownload,
   copiesChanged,
   type DownloadAction,
@@ -239,7 +240,7 @@ function Workspace({ user }: { user: User }) {
     data.articles,
     view,
     goto,
-    () => load(),
+    () => load(undefined, "filters"),
   );
   const [tools, setTools] = useState<"stats" | "boards" | BoardDraft>();
   const [focus, setFocus] = useState(false);
@@ -302,7 +303,7 @@ function Workspace({ user }: { user: User }) {
       void load();
     }),
   );
-  const loading = useRef(false);
+  const loading = useRef(0);
   const startingRefresh = useRef(false);
   const [manualRefresh, setManualRefresh] = useState(false);
   const [preload] = useState(imageQueue);
@@ -316,24 +317,32 @@ function Workspace({ user }: { user: User }) {
       });
   }, [data.feeds, preload]);
   const last = useRef<Revisions | undefined>(undefined);
+  const replayPending = useRef(false);
   const [settingsRevision, setSettingsRevision] = useState(0);
   async function load(
     target?: string,
-    polling = false,
+    mode: "full" | "poll" | "filters" = "full",
   ): Promise<Collections | undefined> {
     if (
-      polling &&
+      mode === "poll" &&
       (document.hidden || loading.current || startingRefresh.current)
     )
       return;
     const current = ++version.current;
-    await writes.done();
-    if (current !== version.current) return;
+    loading.current = current;
     try {
-      loading.current = true;
-      await syncChanges().catch(() => {});
+      await writes.done();
       if (current !== version.current) return;
-      const previous = polling ? last.current : undefined;
+      const replayed = await syncChanges().then(
+        () => true,
+        () => false,
+      );
+      if (current !== version.current) return;
+      // Replaying an older action may leave the server revision unchanged.
+      // Drop the optimistic overlay even when another device won the write.
+      if (replayed && replayPending.current && last.current)
+        last.current.library = -1;
+      const previous = mode === "full" ? undefined : last.current;
       const beforeDownload = downloadRevision.current;
       let update = await pollLibrary(previous);
       if (current !== version.current) return;
@@ -364,30 +373,28 @@ function Workspace({ user }: { user: User }) {
           filters.revision !== update.revisions.collections ||
           !previous)
       ) {
-        // A refresh can commit between the library and filters requests.
-        // Retry the pair once, then retain the last safe view on contention.
-        for (let attempt = 0; ; attempt++) {
-          const pending = await collections.prepare();
+        let pending = await collections.prepare();
+        if (current !== version.current) return;
+        if (
+          pending &&
+          (!pending.consistent ||
+            pending.revision !== update.revisions?.collections)
+        ) {
+          pending = await collections.prepare(true);
           if (current !== version.current) return;
-          if (
-            pending &&
-            pending.consistent &&
-            pending.revision === update.revisions?.collections
-          ) {
-            const installed = pending.apply();
-            if (!installed) return;
-            filters = installed;
-            break;
-          }
-          if (!pending || attempt) {
-            collections.unavailable();
-            setError(true);
-            return;
-          }
-          update = await pollLibrary();
-          if (current !== version.current) return;
-          if (update.offline) break;
+          if (pending?.snapshot) update = pending.snapshot;
         }
+        if (
+          !pending?.consistent ||
+          pending.revision !== update.revisions?.collections
+        ) {
+          collections.unavailable();
+          setError(true);
+          return;
+        }
+        const installed = pending.apply();
+        if (!installed) return;
+        filters = installed;
       }
       const response = update.library;
       last.current = update.revisions && {
@@ -403,14 +410,34 @@ function Workspace({ user }: { user: User }) {
         setSettingsRevision((n) => n + 1);
       }
       setError(false);
-      setNow(Date.now());
+      const time = Date.now();
+      setNow((prior) =>
+        Math.floor(prior / 60000) === Math.floor(time / 60000) ? prior : time,
+      );
       if (!response) {
         setData((prev) =>
           !update.feeds && prev.busy === update.busy
             ? prev
             : { ...prev, busy: update.busy, feeds: update.feeds ?? prev.feeds },
         );
-        return;
+        return filters;
+      }
+      replayPending.current = !replayed;
+      if (
+        !update.offline &&
+        stored.size &&
+        beforeDownload === downloadRevision.current
+      ) {
+        // Keep filter and article renders together. Cache writes may take
+        // longer and must never replace a newer download or local action.
+        void syncDownloadedState(stored, response.articles).then((next) => {
+          if (
+            next !== stored &&
+            current === version.current &&
+            beforeDownload === downloadRevision.current
+          )
+            setDownloads(next);
+        });
       }
       localChanges(response.articles);
       setOffline(!!update.offline);
@@ -471,10 +498,10 @@ function Workspace({ user }: { user: User }) {
     } catch {
       if (current === version.current) setError(true);
     } finally {
-      loading.current = false;
+      if (loading.current === current) loading.current = 0;
     }
   }
-  const poll = useEffectEvent(() => void load(undefined, true));
+  const poll = useEffectEvent(() => void load(undefined, "poll"));
   useEffect(() => {
     if (!reading && offline && !disconnected.current && initialized.current)
       void load();
@@ -860,7 +887,7 @@ function Workspace({ user }: { user: User }) {
         manualUnread.current.delete(id);
     }
     const affected = new Set(ids);
-    if (view === "offline" || reading?.local)
+    if (ids.some((id) => downloads.has(id)))
       setDownloads((previous) => {
         const next = new Map(previous);
         for (const id of affected) {

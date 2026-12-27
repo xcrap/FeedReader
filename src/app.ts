@@ -56,7 +56,6 @@ export function reader(
   app.route("/", auth(lib, env, transport));
   app.route("/", readingRoutes(lib, media));
   app.route("/", subscriptionRoutes(lib, run, loadFeed));
-  app.route("/", collectionRoutes(lib));
   const status = () => ({
     revisions: revisions(lib),
     busy: sync.busy(),
@@ -84,6 +83,7 @@ export function reader(
       imageVersion: a.image ? Bun.hash(a.image).toString(36) : undefined,
     })),
   }));
+  app.route("/", collectionRoutes(lib, library));
   app.get("/api/library", (c) => c.json(library()));
   app.get("/api/articles/:id", async (c) => {
     const story = await media.story(Number(c.req.param("id")));
@@ -99,9 +99,10 @@ export function reader(
     const version = c.req.query("v");
     if (version && version !== Bun.hash(article.image).toString(36))
       return c.notFound();
+    const tag = c.req.header("If-None-Match");
     return c.req.query("size") === "card"
-      ? media.thumbnail(article.image)
-      : media.cached(article.image);
+      ? media.thumbnail(article.image, tag)
+      : media.cached(article.image, tag);
   });
   app.get("/api/images/:id/:key", (c) => {
     const { id, key } = c.req.param();
@@ -109,11 +110,15 @@ export function reader(
     const url =
       media.article(Number(id))?.sources.get(key) ??
       media.article(Number(id), true)?.sources.get(key);
-    return url ? media.cached(url) : c.notFound();
+    return url
+      ? media.cached(url, c.req.header("If-None-Match"))
+      : c.notFound();
   });
   app.get("/api/icons/:id", (c) => {
     const feed = lib.feed(Number(c.req.param("id")));
-    return feed ? media.icon(feed) : c.notFound();
+    return feed
+      ? media.icon(feed, c.req.header("If-None-Match"))
+      : c.notFound();
   });
   const updateArticles = articleChanges(lib);
   app.patch("/api/articles", async (c) => {

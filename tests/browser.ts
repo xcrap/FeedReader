@@ -275,6 +275,93 @@ try {
   );
 
   await scenario(
+    "An old offline bookmark disappears after a superseded replay",
+    async ({ visit, article, lib, failOnce }) => {
+      const p = await visit();
+      await folder(p, "Orange");
+      const id = article("Orange article 1").id;
+      // Another device already removed the bookmark. Replaying a save from
+      // before that removal will not advance the library revision.
+      lib.db
+        .query("INSERT INTO article_versions VALUES(?,?,?,?)")
+        .run(id, "", String(Date.now()).padStart(16, "0") + "later", "");
+      failOnce.add("/api/articles");
+      await p.evaluate((id) => {
+        localStorage.setItem(
+          "feedreader:offline-actions",
+          JSON.stringify([
+            {
+              ids: [id],
+              action: "save",
+              operation: "earlier",
+              updated: Date.now() - 40000,
+            },
+          ]),
+        );
+        window.dispatchEvent(new Event("online"));
+      }, id);
+      await p.locator("article .save[aria-pressed=true]").waitFor();
+      await p.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await p.locator("article .save[aria-pressed=false]").waitFor();
+      assert.equal(article("Orange article 1").saved, 0);
+      assert.equal(
+        await p.evaluate(() =>
+          localStorage.getItem("feedreader:offline-actions"),
+        ),
+        null,
+      );
+    },
+  );
+  await scenario(
+    "Concurrent refreshes keep active search, mute rules and stories together",
+    async ({ visit, lib, article }) => {
+      const p = await visit();
+      await button(p, "Advanced search").click();
+      await p.getByRole("textbox", { name: "Keywords" }).fill("Green");
+      await button(p, "Search library").click();
+      await button(p, "Green article 2").waitFor();
+      let requests = 0;
+      await p.route("**/api/collections", async (route) => {
+        // Simulate a publisher committing newer content while each
+        // standalone collection request is on its way.
+        requests++;
+        lib.db
+          .query("UPDATE articles SET snippet=snippet||'x' WHERE title=?")
+          .run("Blue article 8");
+        await route.continue();
+      });
+      lib.db.exec(
+        "UPDATE articles SET title='Green revised' WHERE title='Green article 1'",
+      );
+      lib.db
+        .query(
+          "INSERT INTO feedreader_rules(name,kind,filter) VALUES('Muted','mute',?)",
+        )
+        .run(
+          JSON.stringify({
+            text: "Green article 2",
+            folder: "",
+            state: "all",
+            scope: "title",
+            since: 0,
+            until: 0,
+            feed: 0,
+          }),
+        );
+      await p.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await button(p, "Green revised").waitFor();
+      assert.equal(requests, 1);
+      assert.equal(await p.locator("main article").count(), 1);
+      assert.equal(await button(p, "Could not load filters. Retry").count(), 0);
+      assert.equal(article("Green article 2").seen, 0);
+    },
+  );
+
+  await scenario(
     "Keyboard reading ahead restores the current headline and fresh controls",
     async ({ visit, article }) => {
       const p = await visit();
@@ -973,6 +1060,222 @@ try {
       assert(!article("Orange article 1"));
     },
   );
+  await scenario(
+    "Reading shortcuts keep focus inside the current article",
+    async ({ visit }) => {
+      const p = await visit();
+      await folder(p, "Blue");
+      await button(p, "Blue article 1").click();
+      await p.locator(".reading .prose").waitFor();
+      await p.keyboard.press("j");
+      await p
+        .getByRole("heading", { name: "Blue article 2", exact: true, level: 2 })
+        .waitFor();
+      await p.locator(".reading .prose").waitFor();
+      assert(
+        await p
+          .locator(".reading")
+          .evaluate((el) => el === document.activeElement),
+      );
+      const top = () => p.locator("main.page").evaluate((el) => el.scrollTop);
+      const initial = await top();
+      await p.keyboard.press("PageDown");
+      await p.waitForFunction(
+        () => document.querySelector(".reading")!.scrollTop > 100,
+      );
+      assert.equal(await top(), initial);
+      await p.keyboard.press("f");
+      await p.locator("dialog.reader-focus").waitFor();
+    },
+  );
+  await scenario(
+    "Article menu keeps keyboard focus on the next unread row",
+    async ({ visit, article }) => {
+      const p = await visit();
+      await folder(p, "Blue");
+      const row = p
+        .locator("article")
+        .filter({ has: button(p, "Blue article 17") });
+      await row.getByRole("button", { name: "Article actions" }).focus();
+      await p.keyboard.press("Enter");
+      await p.getByRole("menuitem", { name: "Mark read" }).waitFor();
+      await p.keyboard.press("Enter");
+      await until(() => !!article("Blue article 17").seen);
+      await p.waitForFunction(
+        () => document.activeElement?.textContent === "Blue article 18",
+      );
+      await p.keyboard.press("Tab");
+      assert(
+        await p
+          .locator("article")
+          .filter({ has: button(p, "Blue article 18") })
+          .evaluate((el) => el.contains(document.activeElement)),
+      );
+    },
+  );
+  await scenario(
+    "Focus mode preserves the position in mixed text and keyboard scrolling",
+    async ({ visit, lib }) => {
+      lib.db.exec(
+        "UPDATE articles set body='<strong>Intro</strong>'||body where title='Green article 1'",
+      );
+      const p = await visit();
+      await p.setViewportSize({ width: 760, height: 740 });
+      await folder(p, "Green");
+      await button(p, "Green article 1").click();
+      await p.locator(".prose").waitFor();
+      const scroller = p.locator(".reading");
+      await scroller.evaluate((el) => (el.scrollTop = 1450));
+      const fraction = () =>
+        scroller.evaluate((el) => {
+          const body = el.querySelector(".prose")!.getBoundingClientRect();
+          return (el.getBoundingClientRect().top + 14 - body.top) / body.height;
+        });
+      const initial = await fraction();
+      await p.keyboard.press("f");
+      await p.locator("dialog.reader-focus").waitFor();
+      assert(Math.abs((await fraction()) - initial) < 0.001);
+      await p.keyboard.press("f");
+      await p.locator("dialog.reader:not(.reader-focus)").waitFor();
+      assert(Math.abs((await fraction()) - initial) < 0.001);
+      await p.keyboard.press("PageDown");
+      await p.waitForFunction(
+        () => document.querySelector(".reading")!.scrollTop > 1600,
+      );
+    },
+  );
+
+  await scenario(
+    "A missing cover cannot erase a first download or expose incomplete copies",
+    async ({ visit, article, lib, stop, start }) => {
+      const id = article("Orange article 1").id,
+        url = "https://example.org/a.jpg";
+      lib.db.query("UPDATE articles SET image=? WHERE id=?").run(url, id);
+      for (const source of [url, "card:" + url])
+        lib.db
+          .query("INSERT INTO media VALUES(?,?,?,?)")
+          .run(source, Buffer.from("original"), "image/webp", Date.now());
+      const p = await visit();
+      await folder(p, "Orange");
+      await button(p, "Article actions").click();
+      lib.db.query("UPDATE articles SET image='' WHERE id=?").run(id);
+      await p.getByRole("menuitem", { name: "Save offline" }).click();
+      await p
+        .getByText("Saved offline. Some images were unavailable.")
+        .waitFor();
+      await stop();
+      await p.reload();
+      await p.locator(".offline-hint").waitFor();
+      await button(p, "Orange article 1").waitFor();
+      const statuses = await p.evaluate(async (id) => {
+        const cache = await caches.open("feedreader-downloads");
+        const path = "/api/articles/" + id;
+        const read = await fetch(path);
+        const write = await fetch(path, { method: "POST" }).catch(() => null);
+        await cache.delete("/.feedreader/article/" + id);
+        const orphan = await fetch(path);
+        return [read.status, write?.status ?? null, orphan.status];
+      }, id);
+      assert.deepEqual(statuses, [200, null, 404]);
+      start();
+    },
+  );
+
+  await scenario(
+    "Remote bookmark survives disconnection and a filter rejection clears offline access",
+    async ({ visit, article, lib, stop, start }) => {
+      const p = await visit();
+      await folder(p, "Orange");
+      await button(p, "Article actions").click();
+      await p.getByRole("menuitem", { name: "Save offline" }).click();
+      await p.getByText("Saved for offline reading").waitFor();
+      const id = article("Orange article 1").id;
+      lib.db
+        .query("UPDATE articles SET saved=? WHERE id=?")
+        .run(Date.now(), id);
+      await p.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await p.locator("article .save[aria-pressed=true]").waitFor();
+      await p.waitForFunction(async (id) => {
+        const cache = await caches.open("feedreader-downloads");
+        return (
+          (await (await cache.match("/.feedreader/article/" + id))!.json())
+            .article.saved > 0
+        );
+      }, id);
+      await stop();
+      await p.reload();
+      await p.locator(".offline-hint").waitFor();
+      await p.locator("article .save[aria-pressed=true]").waitFor();
+      start();
+      lib.db.exec("DELETE FROM sessions");
+      assert.equal(
+        await p.evaluate(async () => (await fetch("/api/collections")).status),
+        401,
+      );
+      assert(!(await p.evaluate(() => caches.has("feedreader-downloads"))));
+    },
+  );
+  for (const worker of [false, true])
+    await scenario(
+      "Legacy HTTP image cache requires a live session " +
+        (worker ? "with a worker" : "without a worker"),
+      async ({ visit, lib, stop, start }) => {
+        const p = await visit();
+        await folder(p, "Orange");
+        const image = "/api/images/9000?size=full&v=older";
+        const fetchImage = () =>
+          p.evaluate(async (path) => {
+            const response = await fetch(path);
+            await response.arrayBuffer();
+            return response.status;
+          }, image);
+        // Prime the HTTP cache with the previous one day lifetime before
+        // the worker takes control.
+        await stop();
+        let requests = 0;
+        const legacy = Bun.serve({
+          hostname: "127.0.0.1",
+          port: Number(new URL(p.url()).port),
+          fetch(request) {
+            if (!request.url.endsWith(image))
+              return new Response(null, { status: 404 });
+            requests++;
+            return new Response("Old image", {
+              headers: {
+                "Cache-Control": "private, max-age=86400",
+                "Content-Type": "image/webp",
+              },
+            });
+          },
+        });
+        try {
+          assert.equal(await fetchImage(), 200);
+          assert.equal(await fetchImage(), 200);
+          assert.equal(requests, 1);
+        } finally {
+          await legacy.stop(true);
+          start();
+        }
+        if (worker) {
+          await button(p, "Article actions").click();
+          await p.getByRole("menuitem", { name: "Save offline" }).click();
+          await p.getByText("Saved for offline reading").waitFor();
+          await p.waitForFunction(() => !!navigator.serviceWorker.controller);
+          // Even before sign out, the old URL is no longer a valid cover.
+          assert.equal(await fetchImage(), 404);
+        }
+        lib.db.exec("DELETE FROM sessions");
+        assert.equal(
+          await p.evaluate(
+            async () => (await fetch("/api/collections")).status,
+          ),
+          401,
+        );
+        assert.equal(await fetchImage(), 401);
+      },
+    );
 } finally {
   await browser.close();
 }
