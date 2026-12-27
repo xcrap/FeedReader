@@ -1,5 +1,21 @@
 import { useState, useEffect } from "react";
 import {
+  Button,
+  Card,
+  EmptyState,
+  FormField,
+  Input,
+  Item,
+  ItemList,
+  Link,
+  Progress,
+  Segmented,
+  Stat,
+  StatGroup,
+  Textarea,
+  Toggle,
+} from "formafui/react";
+import {
   Bookmark,
   BookOpen,
   Check,
@@ -87,9 +103,9 @@ export function Boards({
         busy ? (
           <Spinner />
         ) : (
-          <button className="button" onClick={() => void submit(reload)}>
+          <Button variant="secondary" onClick={() => void submit(reload)}>
             Retry
-          </button>
+          </Button>
         )
       ) : draft ? (
         <form
@@ -112,60 +128,62 @@ export function Boards({
           {draft.src && <img src={draft.src} alt="Selected photo" />}
           <strong>{draft.article.title}</strong>
           {draft.quote && <blockquote>{draft.quote}</blockquote>}
-          <label>
-            Board name
-            <input
-              required
+          <FormField label="Board name" required>
+            <Input
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
               maxLength={70}
               placeholder="Choose a board or create one"
             />
-          </label>
+          </FormField>
           {data.boards.length > 0 && (
-            <div className="board-tabs">
+            <div
+              className="board-tabs"
+              role="group"
+              aria-label="Existing boards"
+            >
               {data.boards.map((b) => (
-                <button
-                  type="button"
+                <Toggle
+                  size="sm"
                   key={b.id}
-                  aria-pressed={name === b.name}
-                  onClick={() => setName(b.name)}
+                  pressed={name === b.name}
+                  onPressedChange={() => setName(b.name)}
                 >
                   {b.name}
-                </button>
+                </Toggle>
               ))}
             </div>
           )}
-          <label>
-            Note
-            <textarea
+          <FormField label="Note">
+            <Textarea
               value={note}
               maxLength={800}
               rows={2}
               placeholder="What caught your eye?"
               onChange={(e) => setNote(e.target.value)}
             />
-          </label>
-          <button className="button primary" disabled={!name.trim() || busy}>
+          </FormField>
+          <Button type="submit" disabled={!name.trim() || busy} loading={busy}>
             Save to board
-          </button>
+          </Button>
         </form>
       ) : (
         <>
-          <div className="board-tabs">
+          <div className="board-tabs" role="group" aria-label="Filter by board">
             {[{ id: 0, name: "All clips" }, ...data.boards].map((b) => (
-              <button
+              <Toggle
+                size="sm"
                 key={b.id}
-                aria-pressed={b.id === selected}
-                onClick={() => {
+                pressed={b.id === selected}
+                onPressedChange={() => {
                   setSelected(b.id);
                   setRename(false);
                   setRemove(undefined);
                 }}
               >
                 {b.name}
-              </button>
+              </Toggle>
             ))}
           </div>
           {board && (
@@ -181,7 +199,7 @@ export function Boards({
                     });
                   }}
                 >
-                  <input
+                  <Input
                     aria-label="Board name"
                     maxLength={70}
                     required
@@ -189,24 +207,29 @@ export function Boards({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                   />
-                  <IconButton label="Confirm rename" disabled={busy}>
+                  <IconButton
+                    type="submit"
+                    label="Confirm rename"
+                    disabled={busy}
+                  >
                     <Check />
                   </IconButton>
                 </form>
               ) : (
-                <button
-                  className="button"
+                <Button
+                  variant="secondary"
                   onClick={() => {
                     setName(board.name);
                     setRename(true);
                   }}
                 >
                   <Pencil /> Rename
-                </button>
+                </Button>
               )}
               {!visible.length && (
-                <button
-                  className="button"
+                <Button
+                  variant="danger"
+                  appearance="ghost"
                   disabled={busy}
                   onClick={() =>
                     void submit(async () => {
@@ -217,16 +240,17 @@ export function Boards({
                   }
                 >
                   Delete empty board
-                </button>
+                </Button>
               )}
             </div>
           )}
           {!visible.length && (
-            <div className="empty">
-              <LayoutPanelTop />
-              <h3>Collect visual references</h3>
-              <p>Save a story, a quote or a gallery photo to a board.</p>
-            </div>
+            <EmptyState
+              level={3}
+              title="Collect visual references"
+              description="Save a story, a quote or a gallery photo to a board."
+              icon={<LayoutPanelTop />}
+            />
           )}
           <div className="clip-grid">
             {visible.map((clip) => {
@@ -237,23 +261,30 @@ export function Boards({
                   ? imageUrl(item, "card")
                   : "";
               return (
-                <div key={clip.id} className="clip">
+                <Card key={clip.id} appearance="soft" className="clip">
                   {photo && <img src={photo} alt="" loading="lazy" />}
                   <div className="clip-copy">
                     <small>{clip.source}</small>
                     {item ? (
-                      <button
+                      <Button
+                        appearance="frameless"
                         onClick={() => {
                           close();
                           open(item.id);
                         }}
                       >
                         {clip.title}
-                      </button>
+                      </Button>
                     ) : clip.link ? (
-                      <a href={clip.link} target="_blank" rel="noreferrer">
+                      <Link
+                        tone="neutral"
+                        underline="hover"
+                        href={clip.link}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
                         {clip.title}
-                      </a>
+                      </Link>
                     ) : (
                       <strong>{clip.title}</strong>
                     )}
@@ -265,7 +296,10 @@ export function Boards({
                       </small>
                       {remove === clip.id ? (
                         <>
-                          <button
+                          <Button
+                            variant="danger"
+                            appearance="ghost"
+                            size="sm"
                             disabled={busy}
                             onClick={() =>
                               void submit(async () => {
@@ -276,10 +310,14 @@ export function Boards({
                             }
                           >
                             Remove
-                          </button>
-                          <button onClick={() => setRemove(undefined)}>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setRemove(undefined)}
+                          >
                             Cancel
-                          </button>
+                          </Button>
                         </>
                       ) : (
                         <IconButton
@@ -291,7 +329,7 @@ export function Boards({
                       )}
                     </div>
                   </div>
-                </div>
+                </Card>
               );
             })}
           </div>
@@ -335,7 +373,12 @@ export function Statistics({
   const visible = rows.filter((r) => !quiet || !r.opened);
   return (
     <Modal title="Reading statistics" className="statistics" onClose={close}>
-      <div className="stat-totals">
+      <StatGroup
+        className="stat-totals"
+        label="Library totals"
+        columns={3}
+        appearance="framed"
+      >
         {(
           [
             ["opened", "Opened", BookOpen],
@@ -343,27 +386,30 @@ export function Statistics({
             ["seen", "Read", Check],
           ] as const
         ).map(([field, label, Icon]) => (
-          <div key={field}>
-            <Icon size={16} />
-            <strong>
-              {rows.reduce((n, r) => n + r[field], 0).toLocaleString()}
-            </strong>
-            {label}
-          </div>
+          <Stat
+            key={field}
+            label={label}
+            icon={<Icon size={16} />}
+            iconTone="accent"
+            size="sm"
+            value={rows.reduce((n, r) => n + r[field], 0).toLocaleString()}
+          />
         ))}
-      </div>
+      </StatGroup>
       <p>
         Across {articles.length.toLocaleString()} articles in your library. Read
         includes scrolling and bulk actions. Opened counts individual stories.
       </p>
-      <div className="board-tabs">
-        <button aria-pressed={!quiet} onClick={() => setQuiet(false)}>
-          All feeds
-        </button>
-        <button aria-pressed={quiet} onClick={() => setQuiet(true)}>
-          Never opened
-        </button>
-      </div>
+      <Segmented
+        legend="Filter by reading activity"
+        hideLegend
+        value={quiet ? "quiet" : "all"}
+        onValueChange={(value) => setQuiet(value === "quiet")}
+        options={[
+          { value: "all", label: "All feeds" },
+          { value: "quiet", label: "Never opened" },
+        ]}
+      />
       {!visible.length && (
         <p role="status">
           {rows.length
@@ -371,28 +417,35 @@ export function Statistics({
             : "No subscriptions yet."}
         </p>
       )}
-      {visible.map((r) => (
-        <button
-          className="stat-row"
-          key={r.feed.id}
-          onClick={() => {
-            close();
-            goto("feed:" + r.feed.id);
-          }}
-        >
-          <span>
-            <strong className="truncate">{r.feed.title}</strong>
-            <small>
-              {r.opened} opened · {r.saved} saved · {r.seen} read · {r.total}{" "}
-              total
-            </small>
-            <span className="stat-track">
-              <i style={{ width: (100 * r.opened) / (r.total || 1) + "%" }} />
-            </span>
-          </span>
-          <ChevronRight size={16} />
-        </button>
-      ))}
+      {!!visible.length && (
+        <ItemList className="stat-feeds">
+          {visible.map((r) => (
+            <li key={r.feed.id}>
+              <Item
+                onClick={() => {
+                  close();
+                  goto("feed:" + r.feed.id);
+                }}
+                trailing={<ChevronRight size={16} />}
+                description={
+                  <>
+                    {r.opened} opened · {r.saved} saved · {r.seen} read ·{" "}
+                    {r.total} total
+                    <Progress
+                      size="sm"
+                      aria-hidden="true"
+                      value={r.opened}
+                      max={r.total || 1}
+                    />
+                  </>
+                }
+              >
+                {r.feed.title}
+              </Item>
+            </li>
+          ))}
+        </ItemList>
+      )}
     </Modal>
   );
 }

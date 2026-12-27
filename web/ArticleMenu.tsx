@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Card } from "formafui/react";
 
 export type MenuAnchor = {
   x: number;
@@ -84,7 +85,7 @@ export function ArticleMenu({
     };
   }, [anchor, dismiss]);
   return createPortal(
-    <div
+    <Card
       ref={ref}
       className="story-actions"
       role="menu"
@@ -119,7 +120,7 @@ export function ArticleMenu({
       }}
     >
       {children}
-    </div>,
+    </Card>,
     document.body,
   );
 }

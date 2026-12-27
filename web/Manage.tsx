@@ -1,4 +1,18 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  Autocomplete,
+  Badge,
+  Button,
+  ButtonLink,
+  Card,
+  FormField,
+  Input,
+  Item,
+  ItemList,
+  Segmented,
+  SettingsRow,
+  Switch,
+} from "formafui/react";
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -15,17 +29,18 @@ import {
   api,
   Modal,
   SourceIcon,
-  Spinner,
   time,
   type Article,
   type Feed,
 } from "./common";
 import "./health.css";
 import { clearDownloads } from "./offline";
+import { defaultAutoRead, setDefaultAutoRead } from "./timeline";
 import {
   Discovery,
   Organize,
   ImportReview,
+  useFolderNames,
   type Suggestion,
   type ImportPlan,
   type FolderRename,
@@ -64,6 +79,7 @@ export default function Manage({
   folder,
   reload,
   syncing,
+  onDefaultChange,
 }: {
   feeds: Feed[];
   articles: Article[];
@@ -75,7 +91,10 @@ export default function Manage({
   folder: string;
   reload: () => Promise<void> | void;
   syncing: boolean;
+  onDefaultChange: () => void;
 }) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const folders = useFolderNames(feeds);
   const [page, setPage] = useState<Panel>(panel);
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -168,24 +187,38 @@ export default function Manage({
   }
   const transfer = (
     <div className="transfer">
-      <label className="button">
+      <Button
+        size="sm"
+        className="button"
+        variant="secondary"
+        onClick={() => fileInput.current?.click()}
+        disabled={busy}
+      >
         <ArrowUpFromLine />
         Import OPML
-        <input
-          type="file"
-          accept=".opml,.xml"
-          disabled={busy}
-          onChange={(e) => {
-            upload(e.target.files?.[0]);
-            e.target.value = "";
-          }}
-        />
-      </label>
+      </Button>
+      <input
+        ref={fileInput}
+        hidden
+        type="file"
+        accept=".opml,.xml"
+        disabled={busy}
+        onChange={(e) => {
+          upload(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
       {page === "settings" && (
-        <a className="button" href="/api/export" download>
+        <ButtonLink
+          size="sm"
+          variant="secondary"
+          className="button"
+          href="/api/export"
+          download
+        >
           <ArrowDownToLine />
           Export OPML
-        </a>
+        </ButtonLink>
       )}
     </div>
   );
@@ -240,23 +273,33 @@ export default function Manage({
       className="manage"
     >
       {(organize || suggestions) && (
-        <button className="health-back" disabled={busy} onClick={back}>
+        <Button
+          variant="ghost"
+          size="sm"
+          inset="start"
+          className="health-back"
+          disabled={busy}
+          onClick={back}
+        >
           <ArrowLeft />
           {organize ? "Subscriptions" : "Add feed"}
-        </button>
+        </Button>
       )}
       {!plan &&
         !suggestions &&
         panel === "settings" &&
         page !== "settings" &&
         !confirm && (
-          <button
+          <Button
+            variant="ghost"
+            size="sm"
+            inset="start"
             className="health-back"
             disabled={busy}
             onClick={() => show("settings")}
           >
             <ArrowLeft /> Subscriptions
-          </button>
+          </Button>
         )}
       {error && <p role="alert">{error}</p>}
       {plan ? (
@@ -269,7 +312,8 @@ export default function Manage({
         <>
           <div className="account">
             <span className="truncate">{email}</span>
-            <button
+            <Button
+              variant="secondary"
               className="button"
               disabled={busy}
               onClick={() =>
@@ -282,97 +326,137 @@ export default function Manage({
             >
               <LogOut />
               Sign out
-            </button>
+            </Button>
           </div>
+          <SettingsRow className="subhead">
+            <span>
+              <strong>Mark as read on scroll</strong>
+              <small>Folders with their own setting keep it.</small>
+            </span>
+            <Switch
+              aria-label="Mark as read on scroll"
+              checked={defaultAutoRead()}
+              onChange={(event) => {
+                setDefaultAutoRead(event.currentTarget.checked);
+                onDefaultChange();
+              }}
+            />
+          </SettingsRow>
           <div className="subhead">
             <h3>
-              Subscriptions <small>{feeds.length}</small>
+              Subscriptions <Badge size="sm" count={feeds.length} />
             </h3>
             {!!feeds.length && (
-              <button disabled={busy} onClick={() => setOrganize(true)}>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => setOrganize(true)}
+              >
                 Organize
-              </button>
+              </Button>
             )}
-            <button disabled={busy} onClick={() => show("add")}>
+            <Button
+              variant="ghost"
+              tone="accent"
+              size="sm"
+              disabled={busy}
+              onClick={() => show("add")}
+            >
               <Plus />
               Add feed
-            </button>
+            </Button>
           </div>
-          <input
+          <Input
+            type="search"
+            clearable
             aria-label="Filter feeds"
             placeholder="Filter feeds"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
           <div className="health-filters">
-            <div role="group" aria-label="Feed health">
-              <button
-                aria-pressed={health === "all"}
-                onClick={() => setHealth("all")}
-              >
-                All
-              </button>
-              <button
-                aria-pressed={health === "failed"}
-                onClick={() => setHealth("failed")}
-              >
-                Unavailable {broken}
-              </button>
-              <button
-                aria-pressed={health === "paused"}
-                onClick={() => setHealth("paused")}
-              >
-                Paused {paused}
-              </button>
-            </div>
+            <Segmented
+              legend="Feed health"
+              hideLegend
+              size="sm"
+              value={health}
+              onValueChange={setHealth}
+              options={[
+                { value: "all", label: "All" },
+                { value: "failed", label: `Unavailable ${broken}` },
+                { value: "paused", label: `Paused ${paused}` },
+              ]}
+            />
             {(broken > 0 || syncing) && (
-              <button disabled={busy || syncing} onClick={() => retry()}>
+              <Button
+                variant="ghost"
+                size="sm"
+                tone="accent"
+                disabled={busy || syncing}
+                onClick={() => retry()}
+              >
                 <RefreshCw className={syncing ? "spinning" : ""} />
                 {syncing ? "Checking" : "Retry failed"}
-              </button>
+              </Button>
             )}
           </div>
-          <div className="subscriptions">
+          <ItemList className="subscriptions">
             {!matches.length && (
-              <p role="status" className="health-empty">
-                {health === "paused" && !paused
-                  ? "No paused feeds"
-                  : health === "failed" && !broken
-                    ? "No unavailable feeds"
-                    : query
-                      ? "No matching feeds"
-                      : "No subscriptions yet"}
-              </p>
+              <li>
+                <p role="status" className="health-empty">
+                  {health === "paused" && !paused
+                    ? "No paused feeds"
+                    : health === "failed" && !broken
+                      ? "No unavailable feeds"
+                      : query
+                        ? "No matching feeds"
+                        : "No subscriptions yet"}
+                </p>
+              </li>
             )}
             {matches.map((f) => (
-              <button key={f.id} disabled={busy} onClick={() => show(f)}>
-                <SourceIcon feed={f} />
-                <span className="health-summary">
-                  <span className="truncate">{f.title}</span>
-                  {f.paused ? (
-                    <span className="health-activity">Paused</span>
-                  ) : (
-                    f.error && (
-                      <span className="health-error">
-                        <TriangleAlert aria-label="Unavailable" /> {f.error}
-                      </span>
-                    )
-                  )}
-                  {activity(f)}
-                  <span>{lastSuccess(f)}</span>
-                </span>
-                <small title={f.folder}>{f.folder}</small>
-                <ChevronRight />
-              </button>
+              <li key={f.id}>
+                <Item
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => show(f)}
+                  leading={<SourceIcon feed={f} />}
+                  description={
+                    <span className="health-summary">
+                      {f.paused ? (
+                        <span className="health-activity">Paused</span>
+                      ) : (
+                        f.error && (
+                          <span className="health-error">
+                            <TriangleAlert aria-label="Unavailable" /> {f.error}
+                          </span>
+                        )
+                      )}
+                      {activity(f)}
+                      <span>{lastSuccess(f)}</span>
+                    </span>
+                  }
+                  trailing={
+                    <>
+                      <small className="truncate">{f.folder}</small>
+                      <ChevronRight />
+                    </>
+                  }
+                >
+                  {f.title}
+                </Item>
+              </li>
             ))}
-          </div>
+          </ItemList>
           {transfer}
         </>
       ) : confirm && edit ? (
         <div className="remove">
           <p>Remove {edit.title} and its articles, including saved stories?</p>
-          <button
-            className="danger button"
+          <Button
+            variant="danger"
+            className="button"
             disabled={busy}
             onClick={() =>
               submit(async () => {
@@ -391,20 +475,22 @@ export default function Manage({
             }
           >
             Remove feed
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="secondary"
             className="button"
             disabled={busy}
             onClick={() => setConfirm(false)}
           >
             Cancel
-          </button>
+          </Button>
         </div>
       ) : (
         <form onSubmit={save} key={edit?.id || "add"}>
           {!edit && (
-            <button
-              type="button"
+            <Item
+              leading={<Compass />}
+              trailing={<ChevronRight />}
               className="discover-link"
               disabled={busy}
               onClick={() =>
@@ -413,12 +499,16 @@ export default function Manage({
                 )
               }
             >
-              <Compass />
-              Discover feeds <ChevronRight />
-            </button>
+              Discover feeds
+            </Item>
           )}
           {status && (
-            <div className="health-detail" role="status">
+            <Card
+              className="health-detail"
+              size="sm"
+              appearance="soft"
+              role="status"
+            >
               <div>
                 {!!status.paused && (
                   <small>Paused. Articles and bookmarks are kept.</small>
@@ -441,7 +531,8 @@ export default function Manage({
                   </small>
                 )}
               </div>
-              <button
+              <Button
+                variant="secondary"
                 type="button"
                 className="button"
                 disabled={busy}
@@ -457,9 +548,10 @@ export default function Manage({
                 }
               >
                 {status.paused ? "Resume" : "Pause"}
-              </button>
+              </Button>
               {!status.paused && status.error && (
-                <button
+                <Button
+                  variant="secondary"
                   type="button"
                   className="button"
                   disabled={busy || syncing}
@@ -467,24 +559,20 @@ export default function Manage({
                 >
                   <RefreshCw className={syncing ? "spinning" : ""} />
                   {syncing ? "Checking" : "Retry"}
-                </button>
+                </Button>
               )}
-            </div>
+            </Card>
           )}
           {edit && (
-            <label>
-              Feed name
-              <input
-                name="title"
-                defaultValue={edit.title}
-                required
-                maxLength={200}
-              />
-            </label>
+            <FormField label="Feed name" required>
+              <Input name="title" defaultValue={edit.title} maxLength={200} />
+            </FormField>
           )}
-          <label>
-            {edit ? "Feed address" : "Website or feed address"}
-            <input
+          <FormField
+            label={edit ? "Feed address" : "Website or feed address"}
+            required
+          >
+            <Input
               name="url"
               maxLength={4096}
               value={address}
@@ -495,30 +583,28 @@ export default function Manage({
                 setError("");
               }}
               autoFocus
-              required
               placeholder="https://example.com/feed.xml"
               type="text"
               inputMode="url"
             />
-          </label>
-          <label>
-            Folder
-            <input
+          </FormField>
+          <FormField label="Folder" required={!!edit}>
+            <Autocomplete
               name="folder"
-              list="folders"
+              suggestions={folders}
+              minQueryLength={0}
               placeholder="Choose or create a folder"
               defaultValue={edit?.folder || folder}
-              required={!!edit}
               maxLength={80}
             />
-          </label>
-          <datalist id="folders">
-            {[...new Set(feeds.map((f) => f.folder))].map((f) => (
-              <option key={f}>{f}</option>
-            ))}
-          </datalist>
+          </FormField>
           {preview && (
-            <div className="health-preview" role="status">
+            <Card
+              className="health-preview"
+              size="sm"
+              appearance="soft"
+              role="status"
+            >
               <small>Feed preview</small>
               <h3>{preview.title}</h3>
               {preview.titles.length ? (
@@ -533,33 +619,36 @@ export default function Manage({
               <small>
                 Saved articles and reading history will stay in this feed.
               </small>
-            </div>
+            </Card>
           )}
           <div className="form-actions">
             {edit ? (
-              <button
-                className="danger button"
+              <Button
+                variant="secondary"
+                tone="danger"
+                className="button"
                 type="button"
                 disabled={busy}
                 onClick={() => setConfirm(true)}
               >
                 <Trash2 />
                 Remove
-              </button>
+              </Button>
             ) : (
               transfer
             )}
-            <button className="primary button" disabled={busy}>
-              {busy ? (
-                <Spinner />
-              ) : replacing && !preview ? (
-                "Preview feed"
-              ) : edit ? (
-                "Save changes"
-              ) : (
-                "Add feed"
-              )}
-            </button>
+            <Button
+              type="submit"
+              className="button"
+              loading={busy}
+              disabled={busy}
+            >
+              {replacing && !preview
+                ? "Preview feed"
+                : edit
+                  ? "Save changes"
+                  : "Add feed"}
+            </Button>
           </div>
         </form>
       )}

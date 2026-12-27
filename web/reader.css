@@ -6,12 +6,12 @@
   max-width: 100%;
   height: auto;
   margin: 1.25em auto;
-  border-radius: 10px;
+  border-radius: var(--fui-radius);
   object-fit: contain;
 }
 .reader-cover {
   aspect-ratio: 3/2;
-  background: #ffffff0a center/contain no-repeat;
+  background: var(--fui-subtle) center/contain no-repeat;
 }
 .reader-cover:has([hidden]) {
   display: none;
@@ -31,7 +31,7 @@
 .prose img:not([width]),
 .prose img[data-photo="pending"],
 .prose img[data-photo="failed"] {
-  background: #ffffff0a;
+  background: var(--fui-subtle);
 }
 .reading img[data-photo="shown"] {
   animation: photo-in 0.25s var(--ease-out);
@@ -63,14 +63,7 @@
   text-align: center;
 }
 .reader-error {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: center;
-  color: var(--dim);
-}
-.reading .reader-error .button {
-  margin: 0;
+  margin-bottom: var(--fui-space-4);
 }
 
 /* Let CSS Grid fill each row from the left, even with just one story. */
@@ -115,13 +108,8 @@
 .byline .source-count {
   z-index: 2;
   position: relative;
-  color: var(--green);
-  font-size: 11px;
-  border-radius: 8px;
-  background: #24311e;
-  padding: 3px 6px;
   white-space: nowrap;
-  min-height: 26px;
+  min-height: var(--fui-control-xs);
   flex-shrink: 0;
 }
 .story .byline:has(.source-count) {
@@ -142,21 +130,19 @@
   justify-content: flex-end;
 }
 .story-actions {
+  --fui-card-padding: var(--fui-space-1-5);
+  --fui-card-radius: var(--fui-radius-menu);
+  --fui-card-bg: var(--fui-overlay);
+  --fui-card-border: var(--fui-border);
+  --fui-card-shadow: var(--fui-shadow);
   position: fixed;
-  z-index: 20;
+  z-index: var(--fui-z-overlay);
   display: grid;
-  padding: 5px;
   width: min(226px, 100vw - 16px);
   max-height: calc(100dvh - 16px);
   overflow: auto;
   overscroll-behavior: contain;
-  border: 1px solid #ffffff20;
-  border-radius: 12px;
-  background: #202123;
-  box-shadow:
-    0 8px 32px #0008,
-    0 2px 6px #0004;
-  animation: show-actions 120ms var(--ease-out);
+  animation: show-actions var(--fui-duration-fast) var(--fui-ease);
 }
 @keyframes show-actions {
   from {
@@ -165,49 +151,46 @@
   }
 }
 .story-actions button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  min-height: 36px;
-  border-radius: 7px;
-  font-size: 13px;
-  font-weight: 500;
+  --fui-button-height: var(--fui-control-md);
+  --fui-button-radius: var(--fui-radius-sm);
+  justify-content: flex-start;
+  text-align: start;
 }
 .story-actions svg {
-  color: #bfc2c7;
+  color: var(--fui-muted);
   width: 16px;
   height: 16px;
 }
-.story-actions button:hover,
 .story-actions button:focus-visible {
-  background: #ffffff10;
+  background: var(--fui-subtle);
+  outline-offset: -2px;
 }
 @media (pointer: coarse) {
   .story-actions button {
-    min-height: 44px;
+    --fui-button-height: var(--fui-touch-target);
   }
 }
+.reader-tools {
+  flex-wrap: nowrap;
+}
+.reading > h2 {
+  --fui-heading-weight: var(--fui-weight-semibold);
+}
 .reader-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 24px;
+  margin-bottom: var(--fui-space-6);
 }
 .reader-actions:empty {
   display: none;
 }
 .reading .reader-actions .button {
+  --fui-button-font-size: var(--fui-type-sm);
+  --fui-button-gap: var(--fui-space-1-5);
   margin: 0;
-  font-size: 12px;
-  gap: 6px;
-  background: transparent;
-  padding: 0 10px;
 }
 .reader-actions .button[aria-pressed="true"],
 .reader-tools .focus-reader[aria-pressed="true"] {
-  color: var(--green);
-  background: var(--active);
+  --fui-button-text: var(--fui-accent);
+  --fui-button-bg: var(--fui-accent-soft);
 }
 .reading img[role="button"] {
   cursor: zoom-in;
@@ -221,14 +204,13 @@
   outline-offset: 3px;
 }
 .reading .save-quote {
+  --fui-button-shadow: var(--fui-shadow);
   position: absolute;
-  bottom: 16px;
+  bottom: var(--fui-space-4);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   margin-inline: auto;
-  color: var(--green);
-  box-shadow: 0 4px 20px #0006;
 }
 .reading .button.save-quote:active {
   transform: translateX(-50%) scale(0.98);
@@ -241,7 +223,7 @@ dialog.photo-gallery {
   max-height: 100dvh;
   border: 0;
   border-radius: 0;
-  background: #101112;
+  background: var(--fui-bg);
 }
 .reader.reader-focus .reading {
   height: calc(100dvh - 60px);
@@ -258,24 +240,21 @@ dialog.photo-gallery[open] {
   grid-template-rows: auto minmax(0, 1fr) auto;
   padding: max(8px, env(safe-area-inset-top)) 16px
     max(12px, env(safe-area-inset-bottom));
-  background: #090a0b;
+  background: var(--fui-inset);
   color: var(--dim);
   gap: 12px;
 }
 .gallery-top,
 .gallery-footer {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  font-size: 13px;
+  flex-wrap: nowrap;
+  font-size: var(--fui-type-sm);
 }
 .gallery-top span {
   margin-right: auto;
   font-variant-numeric: tabular-nums;
 }
 .gallery-footer {
-  justify-content: space-between;
-  color: #ddd;
+  color: var(--fui-text);
   text-align: center;
 }
 .gallery-footer p {
@@ -302,9 +281,9 @@ dialog.photo-gallery[open] {
   user-select: none;
 }
 .photo-gallery .icon {
-  width: 44px;
-  height: 44px;
-  color: #e7e8e9;
+  width: var(--fui-touch-target);
+  height: var(--fui-touch-target);
+  color: var(--fui-text);
 }
 @media (max-width: 639px) {
   .list .story .byline,
@@ -333,7 +312,7 @@ dialog.photo-gallery[open] {
     height: 36px;
   }
   .reading .reader-actions .button {
-    min-height: 40px;
+    min-height: var(--fui-touch-target);
   }
   .reader-tools .focus-reader svg {
     width: 18px;

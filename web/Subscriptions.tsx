@@ -1,5 +1,15 @@
-import { useState } from "react";
-import { Check, ChevronRight, Pause, Play } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  Autocomplete,
+  Button,
+  Card,
+  FormField,
+  Input,
+  Item,
+  ItemList,
+  Select,
+} from "formafui/react";
+import { ChevronRight, Pause, Play, Square, SquareCheck } from "lucide-react";
 import { api, type Feed } from "./common";
 import { finishFolderWrites, renameFolderWrites } from "./sync";
 
@@ -47,15 +57,15 @@ export function renameLocalFolder(
   }
 }
 
-function Folders({ feeds }: { feeds: Feed[] }) {
-  return [...new Set(feeds.map((f) => f.folder))].sort().map((folder) => (
-    <option key={folder} value={folder}>
-      {folder}
-    </option>
-  ));
+export function useFolderNames(feeds: Feed[]) {
+  return useMemo(
+    () => [...new Set(feeds.map((f) => f.folder))].sort(),
+    [feeds],
+  );
 }
 
 export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
+  const folders = useFolderNames(feeds);
   const [folder, setFolder] = useState("");
   const [filter, setFilter] = useState("");
   const [target, setTarget] = useState("");
@@ -116,19 +126,21 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
           apply("rename");
         }}
       >
-        <label>
-          Rename {folder}
-          <input
+        <FormField
+          label={`Rename ${folder}`}
+          required
+          hint="All feeds in this folder will move to the new name."
+        >
+          <Input
             autoFocus
             value={target}
             onChange={(e) => setTarget(e.target.value)}
-            required
             maxLength={80}
           />
-        </label>
-        <small>All feeds in this folder will move to the new name.</small>
+        </FormField>
         <div className="form-actions">
-          <button
+          <Button
+            variant="secondary"
             type="button"
             className="button"
             disabled={busy}
@@ -138,20 +150,21 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
             }}
           >
             Cancel
-          </button>
-          <button
-            className="button primary"
+          </Button>
+          <Button
+            type="submit"
+            className="button"
             disabled={busy || !target.trim() || target.trim() === folder}
           >
             Rename folder
-          </button>
+          </Button>
         </div>
       </form>
     );
   return (
     <div className="organize">
       <div className="organize-row">
-        <select
+        <Select
           disabled={busy}
           aria-label="Filter by folder"
           value={folder}
@@ -162,10 +175,15 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
           }}
         >
           <option value="">All folders</option>
-          <Folders feeds={feeds} />
-        </select>
+          {folders.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </Select>
         {folder && (
-          <button
+          <Button
+            variant="secondary"
             className="button"
             disabled={busy}
             onClick={() => {
@@ -174,10 +192,11 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
             }}
           >
             Rename folder
-          </button>
+          </Button>
         )}
       </div>
-      <input
+      <Input
+        clearable
         type="search"
         disabled={busy}
         aria-label="Find feeds"
@@ -186,7 +205,11 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
         onChange={(e) => setFilter(e.target.value)}
       />
       <div className="organize-row">
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
+          tone="accent"
+          inset="start"
           disabled={busy || !visible.length}
           onClick={() =>
             select(
@@ -196,75 +219,79 @@ export function Organize({ feeds, busy, submit, changed, notify }: Controls) {
           }
         >
           {all ? "Deselect visible" : "Select visible"}
-        </button>
+        </Button>
         <small aria-live="polite">
           {selected.size} selected
           {hidden ? ` (${hidden} hidden)` : ""}
         </small>
         {!!selected.size && (
-          <button disabled={busy} onClick={() => setSelected(new Set())}>
+          <Button
+            variant="ghost"
+            size="sm"
+            tone="accent"
+            disabled={busy}
+            onClick={() => setSelected(new Set())}
+          >
             Clear
-          </button>
+          </Button>
         )}
       </div>
-      <div className="subscriptions">
-        {!visible.length && <p className="health-empty">No matching feeds</p>}
+      <ItemList className="subscriptions">
+        {!visible.length && <li className="health-empty">No matching feeds</li>}
         {visible.map((f) => (
-          <button
-            key={f.id}
-            disabled={busy}
-            aria-pressed={selected.has(f.id)}
-            onClick={() => select([f.id], !selected.has(f.id))}
-          >
-            <span className="selection-mark">
-              {selected.has(f.id) && <Check />}
-            </span>
-            <span className="truncate">{f.title}</span>
-            <small>
-              {f.paused ? "Paused · " : ""}
-              {f.folder}
-            </small>
-          </button>
+          <li key={f.id}>
+            <Item
+              size="sm"
+              disabled={busy}
+              selected={selected.has(f.id)}
+              onClick={() => select([f.id], !selected.has(f.id))}
+              leading={selected.has(f.id) ? <SquareCheck /> : <Square />}
+              trailing={<small className="truncate">{f.folder}</small>}
+              description={f.paused ? "Paused" : undefined}
+            >
+              {f.title}
+            </Item>
+          </li>
         ))}
-      </div>
+      </ItemList>
       <div className="organize-row">
-        <input
+        <Autocomplete
           placeholder="Choose or create a folder"
           aria-label="Destination folder"
           disabled={busy}
           maxLength={80}
-          list="destinations"
+          suggestions={folders}
+          minQueryLength={0}
           value={target}
           onChange={(e) => setTarget(e.target.value)}
         />
-        <datalist id="destinations">
-          <Folders feeds={feeds} />
-        </datalist>
-        <button
-          className="button primary"
+        <Button
+          className="button"
           disabled={busy || !target.trim() || !chosen.length}
           onClick={() => apply("move")}
         >
           Move
-        </button>
+        </Button>
       </div>
       <div className="organize-row">
-        <button
+        <Button
+          variant="secondary"
           className="button"
           disabled={busy || !chosen.some((f) => !f.paused)}
           onClick={() => apply("pause")}
         >
           <Pause />
           Pause
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="secondary"
           className="button"
           disabled={busy || !chosen.some((f) => f.paused)}
           onClick={() => apply("resume")}
         >
           <Play />
           Resume
-        </button>
+        </Button>
       </div>
       <small>Pausing stops updates and keeps all articles and bookmarks.</small>
     </div>
@@ -288,6 +315,7 @@ export function Discovery({
   notify,
   folder,
 }: Controls & { items: Suggestion[]; folder: string }) {
+  const folders = useFolderNames(feeds);
   const [preview, setPreview] = useState<{
     item: Suggestion;
     sample: Sample;
@@ -308,7 +336,11 @@ export function Discovery({
           });
         }}
       >
-        <div className="health-preview discovery-sample">
+        <Card
+          className="health-preview discovery-sample"
+          size="sm"
+          appearance="soft"
+        >
           <small>{preview.item.host}</small>
           <h3>{preview.sample.title}</h3>
           {preview.sample.titles.length ? (
@@ -320,34 +352,31 @@ export function Discovery({
           ) : (
             <p>No recent articles in this feed.</p>
           )}
-        </div>
-        <label>
-          Folder
-          <input
-            required
+        </Card>
+        <FormField label="Folder" required>
+          <Autocomplete
             name="folder"
-            list="suggested-folders"
+            suggestions={folders}
+            minQueryLength={0}
             maxLength={80}
             defaultValue={
               folder && folder !== "Unsorted" ? folder : preview.item.topic
             }
           />
-        </label>
-        <datalist id="suggested-folders">
-          <Folders feeds={feeds} />
-        </datalist>
+        </FormField>
         <div className="form-actions">
-          <button
+          <Button
+            variant="secondary"
             type="button"
             className="button"
             disabled={busy}
             onClick={() => setPreview(undefined)}
           >
             Suggestions
-          </button>
-          <button className="button primary" disabled={busy}>
+          </Button>
+          <Button type="submit" className="button" disabled={busy}>
             Add feed
-          </button>
+          </Button>
         </div>
       </form>
     );
@@ -359,34 +388,38 @@ export function Discovery({
           : "Explore a selection of public feeds."}{" "}
         Choose one to preview it.
       </small>
-      <div className="subscriptions suggestions">
+      <ItemList className="subscriptions suggestions">
         {!items.length && (
-          <p className="health-empty">You already follow these publishers.</p>
+          <li className="health-empty">You already follow these publishers.</li>
         )}
         {items.map((item) => (
-          <button
-            key={item.id}
-            disabled={busy}
-            onClick={() =>
-              void submit(async () => {
-                const sample = await api<Sample>(
-                  "discover/" + item.id + "/preview",
-                  "POST",
-                  {},
-                );
-                setPreview({ item, sample });
-              })
-            }
-          >
-            <span className="health-summary">
-              <span className="truncate">{item.title}</span>
-              <span>{item.host}</span>
-            </span>
-            <small>{item.topic}</small>
-            <ChevronRight />
-          </button>
+          <li key={item.id}>
+            <Item
+              size="sm"
+              description={item.host}
+              trailing={
+                <>
+                  <small className="truncate">{item.topic}</small>
+                  <ChevronRight />
+                </>
+              }
+              disabled={busy}
+              onClick={() =>
+                void submit(async () => {
+                  const sample = await api<Sample>(
+                    "discover/" + item.id + "/preview",
+                    "POST",
+                    {},
+                  );
+                  setPreview({ item, sample });
+                })
+              }
+            >
+              {item.title}
+            </Item>
+          </li>
         ))}
-      </div>
+      </ItemList>
     </>
   );
 }
@@ -408,7 +441,7 @@ export function ImportReview({
   const total = plan.entries.length;
   return (
     <>
-      <div className="health-preview">
+      <Card className="health-preview" size="sm" appearance="soft">
         <h3>
           {total} new {total === 1 ? "feed" : "feeds"}
         </h3>
@@ -416,21 +449,30 @@ export function ImportReview({
           {plan.duplicates} duplicates and {plan.invalid} invalid addresses
           skipped. Existing feeds will stay in their folders.
         </small>
-      </div>
-      <div className="subscriptions">
+      </Card>
+      <ItemList className="subscriptions">
         {plan.entries.map(({ title, folder }, i) => (
-          <div key={i} className="import-entry">
-            <span className="truncate">{title}</span>
-            <small className="truncate">{folder}</small>
-          </div>
+          <li key={i}>
+            <Item
+              size="sm"
+              trailing={<small className="truncate">{folder}</small>}
+            >
+              {title}
+            </Item>
+          </li>
         ))}
-      </div>
+      </ItemList>
       <div className="form-actions">
-        <button className="button" disabled={busy} onClick={back}>
+        <Button
+          variant="secondary"
+          className="button"
+          disabled={busy}
+          onClick={back}
+        >
           Cancel
-        </button>
-        <button
-          className="button primary"
+        </Button>
+        <Button
+          className="button"
           disabled={busy || !total}
           onClick={() =>
             void submit(async () => {
@@ -447,7 +489,7 @@ export function ImportReview({
           }
         >
           Import {total} {total === 1 ? "feed" : "feeds"}
-        </button>
+        </Button>
       </div>
     </>
   );

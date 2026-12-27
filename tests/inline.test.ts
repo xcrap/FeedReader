@@ -100,6 +100,10 @@ test("reader serves only the photos belonging to the authenticated article", asy
 
   lib.saveFeed(feedId!, entry('<img src="replacement.jpg">'));
   expect((await library()).articles[0]!.imageVersion).not.toBe(version);
+  for (const size of ["card", "full"]) {
+    const stale = await request(`/api/images/${id}?size=${size}&v=${version}`);
+    expect(stale.status).toBe(404);
+  }
   expect((await request(path)).status).toBe(404);
   lib.db.close();
 });

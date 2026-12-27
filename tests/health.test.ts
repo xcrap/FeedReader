@@ -71,6 +71,7 @@ async function renderManage(lib: Library) {
         email: "reader@example.org",
         folder: source.folder,
         reload: empty,
+        onDefaultChange: empty,
         close: empty,
         changed: empty,
         notify: empty,

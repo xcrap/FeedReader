@@ -8,7 +8,8 @@ import {
   type ReactNode,
   type ButtonHTMLAttributes,
 } from "react";
-import { X, LoaderCircle } from "lucide-react";
+import { Button, Dialog, Progress } from "formafui/react";
+import { X } from "lucide-react";
 import type { Article as Stored, Feed } from "../src/db";
 import { imageUrl } from "./images";
 import { syncClock } from "./writes";
@@ -49,7 +50,11 @@ export async function api<T = any>(
       Object.assign(error, { serverTime: data.serverTime });
     throw error;
   }
-  if (path === "library" && !data?.offline && received - start < 10000)
+  if (
+    (path === "library" || path.startsWith("status?")) &&
+    !data?.offline &&
+    received - start < 10000
+  )
     syncClock(data?.serverTime, (start + received) / 2);
   return data;
 }
@@ -74,23 +79,37 @@ export function IconButton({
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return (
-    <button
+    <Button
+      variant="ghost"
+      iconOnly
       aria-label={label}
-      title={label}
       className={"icon " + className}
       {...props}
     >
       {children}
-    </button>
+    </Button>
   );
 }
 // Keep the native dialog in the top layer until both it and its backdrop
 // have finished fading, including when a form or navigation action closes it.
 const FinishExit = createContext<(() => void) | null>(null);
-export function DialogPresence({ children }: { children: ReactNode }) {
+export function DialogPresence({
+  children,
+  afterExit,
+}: {
+  children: ReactNode;
+  afterExit?: () => void;
+}) {
   const [last, setLast] = useState(children);
   if (children && children !== last) setLast(children);
   const release = useCallback(() => setLast(null), []);
+  const present = !!(children || last);
+  const wasPresent = useRef(present);
+  useLayoutEffect(() => {
+    // Outside elements are inert until the native dialog leaves the DOM.
+    if (wasPresent.current && !present) afterExit?.();
+    wasPresent.current = present;
+  }, [present, afterExit]);
   return (
     <FinishExit.Provider value={children ? null : release}>
       {children || last}
@@ -101,24 +120,27 @@ export function useDialogClosing() {
   return !!useContext(FinishExit);
 }
 
+// Set the native autofocus attribute before showModal runs. Focusing a
+// toolbar button on entry would make Escape dismiss its hint first.
+export function initialDialogFocus(node: HTMLElement | null) {
+  if (node) node.autofocus = true;
+}
+
 export function Modal({
   title,
   children,
   onClose,
+  sheet = false,
   className = "",
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
+  sheet?: boolean;
   className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const finish = useContext(FinishExit);
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
   useLayoutEffect(() => {
     if (!finish) return;
     const dialog = ref.current!;
@@ -136,33 +158,32 @@ export function Modal({
     };
   }, [finish]);
   return (
-    <dialog
+    <Dialog
       ref={ref}
-      aria-label={title}
+      title={title}
+      open
+      onOpenChange={(open) => {
+        if (!open && !finish) onClose();
+      }}
+      layout={sheet ? "sheet" : "center"}
+      side="start"
+      dismissButton={!sheet}
+      closeLabel="Close"
+      parts={{
+        title: { className: "modal-bar" },
+        dismiss: { children: <X /> },
+      }}
       data-closing={finish ? "" : undefined}
       className={className}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!finish) onClose();
-      }}
-      onClick={(e) => {
-        if (!finish && e.target === e.currentTarget) onClose();
-      }}
     >
       <div className="dialog-content" inert={!!finish}>
-        <div className="modal-bar">
-          <h2>{title}</h2>
-          <IconButton label="Close" onClick={onClose}>
-            <X />
-          </IconButton>
-        </div>
         {children}
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 export function Spinner() {
-  return <LoaderCircle aria-label="Loading" className="spinning" />;
+  return <Progress layout="ring" size="sm" aria-label="Loading" />;
 }
 export function time(ms: number) {
   const minutes = Math.floor((Date.now() - ms) / 60000);

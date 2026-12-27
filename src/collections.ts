@@ -2,6 +2,7 @@ import { previousNamespace } from "./legacy";
 import { Hono } from "hono";
 import type { Library } from "./db";
 import { articleSnippet, articleText } from "./parse";
+import { installRevisions, revisions } from "./revisions";
 
 export type SearchFilter = {
   text: string;
@@ -20,7 +21,11 @@ export type Rule = {
   filter: SearchFilter;
   ids: number[];
 };
-export type Collections = { rules: Rule[]; duplicates: number[][] };
+export type Collections = {
+  rules: Rule[];
+  duplicates: number[][];
+  revision?: number;
+};
 
 function filterInput(value: unknown): SearchFilter | null {
   if (!value || typeof value !== "object") return null;
@@ -242,6 +247,7 @@ export function collectionRoutes(lib: Library) {
         END;
       `);
     }
+    installRevisions(lib);
   })();
   const batch = db.prepare<
     {
@@ -285,9 +291,24 @@ export function collectionRoutes(lib: Library) {
   });
   let indexing: Promise<void> | undefined;
   async function index() {
-    while (indexBatch()) await Bun.sleep(0);
+    while (indexBatch.immediate()) await Bun.sleep(0);
   }
-  async function matches(f: SearchFilter, state = true) {
+  // A publisher, importer or rule editor can change the data while a batch
+  // yields. Read the rules, index, matches and revision in one snapshot.
+  // Never hold a SQLite transaction open across an await.
+  const dirty = db.prepare(
+    "SELECT 1 FROM feedreader_search_dirty d WHERE EXISTS(SELECT 1 FROM articles WHERE id=d.id) LIMIT 1",
+  );
+  async function indexedSnapshot<T>(read: () => T | undefined) {
+    for (;;) {
+      const snapshot = read();
+      if (snapshot !== undefined) return snapshot;
+      await (indexing ??= index().finally(() => {
+        indexing = undefined;
+      }));
+    }
+  }
+  function matches(f: SearchFilter, state = true) {
     const conditions: string[] = [
       "a.feedId IN (SELECT id FROM feeds WHERE paused=0)",
     ];
@@ -296,15 +317,11 @@ export function collectionRoutes(lib: Library) {
       conditions.push(clause);
       args.push(value);
     }
-    if (f.text) {
-      await (indexing ??= index().finally(() => {
-        indexing = undefined;
-      }));
+    if (f.text)
       add(
         "a.id IN (SELECT rowid FROM feedreader_search WHERE feedreader_search MATCH ?)",
         expression(f),
       );
-    }
     if (f.feed) add("a.feedId=?", f.feed);
     if (f.folder)
       add("a.feedId IN (SELECT id FROM feeds WHERE folder=?)", f.folder);
@@ -328,23 +345,21 @@ export function collectionRoutes(lib: Library) {
       .all(...args)
       .map((r) => r.id);
   }
+  const search = db.transaction((filter: SearchFilter) => {
+    if (filter.text && dirty.get()) return;
+    return { ids: matches(filter), revision: revisions(lib).collections };
+  });
   app.post("/api/collections/search", async (c) => {
     const filter = filterInput(await c.req.json());
     if (!filter)
       return c.json({ error: "Check your keywords and date range." }, 400);
-    return c.json({ ids: await matches(filter) });
+    return c.json(await indexedSnapshot(() => search(filter)));
   });
-  // Idle library polling should not regroup every headline. Account for
-  // changes on both this connection and a separate command line importer.
-  const revision = db.prepare<{ key: string }, []>(
-    "SELECT total_changes() || '/' || data_version AS key FROM pragma_data_version",
-  );
-  let duplicateCache: { key: string; groups: number[][] } | undefined;
-  app.get("/api/collections", async (c) => {
-    // Indexing may yield to a request that changes the active mute rules.
-    // Never cache earlier rules against the later revision.
-    const key = revision.get()!.key;
-    const saved = db
+  let cached: Collections | undefined;
+  const collectionSnapshot = db.transaction(() => {
+    const revision = revisions(lib).collections;
+    if (cached?.revision === revision) return cached;
+    const rules = db
       .query<
         {
           id: number;
@@ -355,31 +370,36 @@ export function collectionRoutes(lib: Library) {
         },
         []
       >("SELECT * FROM feedreader_rules ORDER BY name COLLATE NOCASE")
-      .all();
-    const rules: Rule[] = [];
-    for (const row of saved) {
-      const filter: SearchFilter = JSON.parse(row.filter);
+      .all()
+      .map<Rule>((row) => ({
+        ...row,
+        enabled: !!row.enabled,
+        filter: JSON.parse(row.filter),
+        ids: [],
+      }));
+    if (rules.some((rule) => rule.enabled && rule.filter.text) && dirty.get())
+      return;
+    const muted = new Set<number>();
+    for (const rule of rules) {
+      if (!rule.enabled) continue;
       // The client applies mutable read and bookmark states immediately.
-      const ids = row.enabled ? await matches(filter, false) : [];
-      rules.push({ ...row, enabled: !!row.enabled, filter, ids });
+      rule.ids = matches(rule.filter, false);
+      if (rule.kind === "mute") for (const id of rule.ids) muted.add(id);
     }
-    if (duplicateCache?.key !== key) {
-      const muted = new Set<number>();
-      for (const rule of rules)
-        if (rule.kind === "mute" && rule.enabled)
-          for (const id of rule.ids) muted.add(id);
-      const groups = duplicateGroups(
-        db
-          .query<StoryKey, []>(
-            "SELECT id,feedId,published,title,canonical FROM articles WHERE feedId IN (SELECT id FROM feeds WHERE paused=0) ORDER BY published DESC,id DESC",
-          )
-          .all()
-          .filter((a) => !muted.has(a.id)),
-      );
-      duplicateCache = { key, groups };
-    }
-    return c.json({ rules, duplicates: duplicateCache.groups });
+    const duplicates = duplicateGroups(
+      db
+        .query<StoryKey, []>(
+          "SELECT id,feedId,published,title,canonical FROM articles WHERE feedId IN (SELECT id FROM feeds WHERE paused=0) ORDER BY published DESC,id DESC",
+        )
+        .all()
+        .filter((a) => !muted.has(a.id)),
+    );
+    cached = { revision, rules, duplicates };
+    return cached;
   });
+  app.get("/api/collections", async (c) =>
+    c.json(await indexedSnapshot(collectionSnapshot)),
+  );
   app.post("/api/collections", async (c) => {
     const input = await c.req.json();
     const filter = filterInput(input?.filter);

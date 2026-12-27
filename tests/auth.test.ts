@@ -191,6 +191,7 @@ describe("Google sign in", () => {
     });
     for (const path of [
       "library",
+      "status?feeds=0",
       "export",
       "articles/1",
       "images/1",

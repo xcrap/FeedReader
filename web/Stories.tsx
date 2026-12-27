@@ -1,4 +1,12 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  Badge,
+  Button,
+  ButtonLink,
+  Cluster,
+  Heading,
+  Input,
+} from "formafui/react";
 import { ArticleMenu, type MenuAnchor } from "./ArticleMenu";
 import {
   Bookmark,
@@ -22,6 +30,7 @@ import {
   Picture,
   SourceIcon,
   IconButton,
+  initialDialogFocus,
   sourceName,
   type Article,
   type Feed,
@@ -30,6 +39,7 @@ import {
 import "./reader.css";
 import { Gallery, coverSlides, type BoardAction } from "./Gallery";
 import { ReaderBody, type ReadingProgress } from "./ReaderBody";
+import type { DownloadAction } from "./offline";
 export { StoryList } from "./StoryList";
 
 export type StoryProps = {
@@ -38,8 +48,9 @@ export type StoryProps = {
   open: () => void;
   act: (action: Action) => void;
   onBoard?: BoardAction;
-  onOffline?: (article: Article, full?: boolean) => void;
+  onOffline?: (article: Article, action: DownloadAction) => void;
   offline?: boolean;
+  offlineFull?: boolean;
   disconnected?: boolean;
 };
 
@@ -95,13 +106,14 @@ export function Story({
             {time(a.published)}
           </time>
           {!!duplicates && duplicates > 1 && onDuplicates && (
-            <button
+            <Badge
+              tone="accent"
               className="source-count"
               onClick={onDuplicates}
               aria-label={`View ${duplicates} sources`}
             >
               {duplicates} sources
-            </button>
+            </Badge>
           )}
         </div>
         <h3>
@@ -149,8 +161,23 @@ export function Story({
       )}
       {actions && (
         <ArticleMenu anchor={actions} dismiss={setActions}>
+          <Button
+            variant="ghost"
+            size="sm"
+            role="menuitem"
+            tabIndex={-1}
+            onClick={() => {
+              setActions(undefined);
+              act(a.seen ? "unread" : "read");
+            }}
+          >
+            {a.seen ? <CircleCheck /> : <Circle />}
+            {a.seen ? "Mark unread" : "Mark read"}
+          </Button>
           {onBoard && (
-            <button
+            <Button
+              variant="ghost"
+              size="sm"
               role="menuitem"
               tabIndex={-1}
               onClick={() => {
@@ -159,23 +186,27 @@ export function Story({
               }}
             >
               <LayoutPanelTop /> Save article to board
-            </button>
+            </Button>
           )}
           {onOffline && (
-            <button
+            <Button
+              variant="ghost"
+              size="sm"
               role="menuitem"
               tabIndex={-1}
               onClick={() => {
                 setActions(undefined);
-                onOffline(a);
+                onOffline(a, offline ? "remove" : "save");
               }}
             >
               {offline ? <CloudOff /> : <CloudDownload />}
               {offline ? "Remove offline copy" : "Save offline"}
-            </button>
+            </Button>
           )}
           {a.image && (
-            <button
+            <Button
+              variant="ghost"
+              size="sm"
               role="menuitem"
               tabIndex={-1}
               onClick={() => {
@@ -184,7 +215,7 @@ export function Story({
               }}
             >
               <Expand /> View photo
-            </button>
+            </Button>
           )}
         </ArticleMenu>
       )}
@@ -192,10 +223,19 @@ export function Story({
   );
 }
 
-function Save({ article, act }: { article: Article; act: StoryProps["act"] }) {
+function Save({
+  article,
+  act,
+  inReader,
+}: {
+  article: Article;
+  act: StoryProps["act"];
+  inReader?: boolean;
+}) {
   return (
     <IconButton
       label={article.saved ? "Remove bookmark" : "Read later"}
+      aria-keyshortcuts={inReader ? "s" : undefined}
       aria-pressed={!!article.saved}
       className="save"
       onClick={() => act(article.saved ? "unsave" : "save")}
@@ -247,6 +287,7 @@ export function Reader({
     const ref = anchor.current;
     anchor.current = undefined;
     if (!root) return;
+    initialDialogFocus(root);
     if (ref && root.contains(ref.node))
       root.scrollTop +=
         ref.node.getBoundingClientRect().top -
@@ -292,11 +333,21 @@ export function Reader({
       className={"reader" + (focus ? " reader-focus" : "")}
       onClose={close}
     >
-      <div className="reader-tools">
-        <IconButton label="Previous article" disabled={!prev} onClick={prev}>
+      <Cluster className="reader-tools" tips>
+        <IconButton
+          label="Previous article"
+          aria-keyshortcuts="k ArrowLeft"
+          disabled={!prev}
+          onClick={prev}
+        >
           <ChevronLeft />
         </IconButton>
-        <IconButton label="Next article" disabled={!next} onClick={next}>
+        <IconButton
+          label="Next article"
+          aria-keyshortcuts="j ArrowRight"
+          disabled={!next}
+          onClick={next}
+        >
           <ChevronRight />
         </IconButton>
         <span />
@@ -308,9 +359,10 @@ export function Reader({
         >
           <Focus />
         </IconButton>
-        <Save article={a} act={act} />
+        <Save article={a} act={act} inReader />
         <IconButton
           label={a.seen ? "Mark unread" : "Mark read"}
+          aria-keyshortcuts="m"
           onClick={() => act(a.seen ? "unread" : "read")}
         >
           {a.seen ? <CircleCheck /> : <Circle />}
@@ -330,19 +382,20 @@ export function Reader({
             >
               {copied ? <Check /> : <Copy />}
             </IconButton>
-            <a
+            <ButtonLink
+              iconOnly
+              variant="ghost"
               className="icon"
-              title="Open original"
               aria-label="Open original"
               href={a.link}
               target="_blank"
               rel="noreferrer"
             >
               <ExternalLink />
-            </a>
+            </ButtonLink>
           </>
         )}
-      </div>
+      </Cluster>
       <div
         key={a.id}
         className="reading"
@@ -359,20 +412,28 @@ export function Reader({
             dateStyle: "medium",
           })}
         </div>
-        <h2>{a.title}</h2>
+        <Heading level={2} size="xl">
+          {a.title}
+        </Heading>
         {failed && a.link && (
-          <input readOnly value={a.link} onFocus={(e) => e.target.select()} />
+          <Input
+            fullWidth
+            aria-label="Original link"
+            readOnly
+            value={a.link}
+            onFocus={(e) => e.target.select()}
+          />
         )}
         <ReaderBody article={a} {...content} />
         {a.link && (
-          <a
+          <ButtonLink
             className="button primary"
             href={a.link}
             target="_blank"
             rel="noreferrer"
           >
             Read original <ExternalLink />
-          </a>
+          </ButtonLink>
         )}
       </div>
     </Modal>

@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Button, Callout, Cluster, Dialog } from "formafui/react";
 import { ChevronLeft, ChevronRight, LayoutPanelTop, X } from "lucide-react";
-import { IconButton, type Article } from "./common";
+import { IconButton, initialDialogFocus, type Article } from "./common";
 import { imageUrl } from "./images";
 
 export type BoardAction = (
@@ -40,29 +41,25 @@ export function Gallery({
   close: () => void;
   onBoard?: BoardAction;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const touch = useRef<React.Touch | null>(null);
   const [index, setIndex] = useState(start);
   const [failed, setFailed] = useState("");
-  useLayoutEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => node.close();
-  }, []);
   const slide = items[index]!;
   function move(delta: number) {
     setIndex((n) => Math.min(items.length - 1, Math.max(0, n + delta)));
   }
   return createPortal(
-    <dialog
+    <Dialog
+      open
+      title="Photo gallery"
+      parts={{ title: { hidden: true } }}
+      layout="full"
+      dismissButton={false}
       className="photo-gallery"
-      aria-label="Photo gallery"
-      ref={dialog}
-      onCancel={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
+      onOpenChange={(open) => {
+        if (!open) close();
       }}
+      onCancel={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.altKey || event.metaKey || event.ctrlKey) return;
@@ -72,7 +69,7 @@ export function Gallery({
         }
       }}
     >
-      <div className="gallery-top">
+      <Cluster className="gallery-top" tips>
         <span aria-live="polite">
           {index + 1} of {items.length}
         </span>
@@ -87,12 +84,18 @@ export function Gallery({
             <LayoutPanelTop />
           </IconButton>
         )}
-        <IconButton label="Close gallery" onClick={close}>
+        <IconButton
+          label="Close gallery"
+          aria-keyshortcuts="Escape"
+          onClick={close}
+        >
           <X />
         </IconButton>
-      </div>
+      </Cluster>
       <div
         className="gallery-photo"
+        tabIndex={-1}
+        ref={initialDialogFocus}
         onTouchStart={(event) => {
           touch.current = event.touches.length === 1 ? event.touches[0]! : null;
         }}
@@ -112,16 +115,16 @@ export function Gallery({
         }}
       >
         {failed === slide.src ? (
-          <div className="reader-error" role="status">
+          <Callout
+            role="status"
+            actions={
+              <Button variant="secondary" onClick={() => setFailed("")}>
+                Retry
+              </Button>
+            }
+          >
             Photo unavailable
-            <button
-              type="button"
-              className="button"
-              onClick={() => setFailed("")}
-            >
-              Retry
-            </button>
-          </div>
+          </Callout>
         ) : (
           <img
             key={slide.src}
@@ -132,9 +135,10 @@ export function Gallery({
           />
         )}
       </div>
-      <div className="gallery-footer">
+      <Cluster className="gallery-footer" align="between" tips>
         <IconButton
           label="Previous photo"
+          aria-keyshortcuts="ArrowLeft"
           disabled={index === 0}
           onClick={() => move(-1)}
         >
@@ -143,13 +147,14 @@ export function Gallery({
         <p aria-live="polite">{slide.caption}</p>
         <IconButton
           label="Next photo"
+          aria-keyshortcuts="ArrowRight"
           disabled={index === items.length - 1}
           onClick={() => move(1)}
         >
           <ChevronRight />
         </IconButton>
-      </div>
-    </dialog>,
+      </Cluster>
+    </Dialog>,
     document.body,
   );
 }

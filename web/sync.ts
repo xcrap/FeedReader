@@ -1,4 +1,5 @@
 import { api } from "./common";
+import { nextTime } from "./writes";
 
 type Setting = { key: string; value: string; updated: number };
 export type Progress = {
@@ -31,6 +32,9 @@ function queued() {
     }
   } catch {}
   return entries;
+}
+export function hasPendingReading() {
+  return pending.size > 0 || queued().size > 0;
 }
 export function clearReadingCache() {
   try {
@@ -112,7 +116,7 @@ function enqueue(key: string, data: Write) {
 }
 export function syncSetting(key: string, value: unknown) {
   if (typeof window !== "undefined")
-    enqueue(key, { key, value, updated: Date.now() });
+    enqueue(key, { key, value, updated: nextTime() });
 }
 export function cachedProgress(): Progress[] {
   try {
@@ -138,7 +142,7 @@ function cacheProgress(rows: Progress[]) {
   } catch {}
 }
 export function saveProgress(id: number, paragraph: number, full = false) {
-  const updated = Date.now();
+  const updated = nextTime();
   const row = { id, paragraph, full: Number(full), updated };
   cacheProgress([row, ...cachedProgress().filter((p) => p.id !== id)]);
   enqueue("progress:" + id, { id, paragraph, full, updated });
@@ -190,7 +194,7 @@ export async function fetchReading() {
   const local = (key: string) =>
     pending.has(key) || unsaved.has(key) || (changes.get(key) ?? 0) > start;
   for (const { key, value } of state) {
-    if (!local(key) && /^(view$|folder:|position:\[)/.test(key)) {
+    if (!local(key) && /^(view$|autoRead$|folder:|position:\[)/.test(key)) {
       try {
         localStorage.setItem("feedreader:" + key, value);
       } catch {}

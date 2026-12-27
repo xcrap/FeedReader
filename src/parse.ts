@@ -1,6 +1,6 @@
 import { load } from "cheerio";
 import sanitize from "sanitize-html";
-import { download, webUrl } from "./network";
+import { download, webUrl, type Validators } from "./network";
 
 const plain = (value: string) => load(value).text().replace(/\s+/g, " ").trim();
 
@@ -266,6 +266,19 @@ export function parseFeed(xml: string, base: string) {
   }
   const channel = $("rss > channel, feed, rdf\\:RDF > channel").first();
   if (!channel.length) throw new Error("No RSS or Atom feed found");
+  // The XML reader has already decoded entities. Escape Atom plain text
+  // once before it goes through the HTML sanitizer or title extractor.
+  const atom = channel.is("feed");
+  function markup(node: typeof channel, literal?: (text: string) => void) {
+    const type = node.attr("type")?.split(";")[0]?.trim().toLowerCase();
+    if (type === "xhtml") return node.html() ?? "";
+    const text = node.text().trim();
+    if (atom && (type === "text" || type === "text/plain")) {
+      if (text) literal?.(text);
+      return Bun.escapeHTML(text);
+    }
+    return text;
+  }
   const channelBase = webUrl(channel.attr("xml:base"), base);
   const alternate = 'link[rel="alternate"], link:not([rel])';
   const siteLink = channel.children(alternate).first();
@@ -279,7 +292,7 @@ export function parseFeed(xml: string, base: string) {
     channelBase ||
     new URL(base).origin;
   const title =
-    plain(channel.children("title").text()) || new URL(site).hostname;
+    plain(markup(channel.children("title").first())) || new URL(site).hostname;
   const now = Date.now();
   const candidates = $("item, entry")
     .toArray()
@@ -321,31 +334,43 @@ export function parseFeed(xml: string, base: string) {
     });
   const items = newest(candidates).map(
     ({ item, field, link, guid, published, itemBase }) => {
-      const content = item.children("content");
+      const content = item.children("content").first();
+      const baseURL =
+        webUrl(content.attr("xml:base"), itemBase || channelBase || base) ||
+        itemBase ||
+        channelBase ||
+        link ||
+        site;
+      let literal = "";
+      const rememberText = (text: string) => {
+        literal = text;
+      };
       const html =
         field("content\\:encoded") ||
-        (content.attr("type") === "xhtml"
-          ? content.html()
-          : field("content")) ||
+        markup(content, rememberText) ||
         field("description") ||
-        field("summary");
+        markup(item.children("summary").first(), rememberText);
+      const fields = articleFields(
+        baseURL,
+        markup(item.children("title").first()),
+        html,
+        item
+          .find(
+            'media\\:content:not([medium="video"]):not([type^="video"]), enclosure[type^="image"]',
+          )
+          .first()
+          .attr("url"),
+        item.find("media\\:thumbnail").first().attr("url"),
+      );
+      // Older versions interpreted examples as markup. Recreate that exact
+      // body and cover only for matching an existing, misparsed story.
+      const legacy =
+        !fields.image && /<img\b/i.test(literal)
+          ? articleHtml(literal, baseURL)
+          : undefined;
       return {
-        ...articleFields(
-          webUrl(content.attr("xml:base"), itemBase || channelBase || base) ||
-            itemBase ||
-            channelBase ||
-            link ||
-            site,
-          field("title"),
-          html,
-          item
-            .find(
-              'media\\:content:not([medium="video"]):not([type^="video"]), enclosure[type^="image"]',
-            )
-            .first()
-            .attr("url"),
-          item.find("media\\:thumbnail").first().attr("url"),
-        ),
+        ...fields,
+        ...(legacy?.firstImage ? { legacy } : {}),
         // Resolve relative media against the publisher, but never offer its
         // homepage as a fabricated article permalink.
         link,
@@ -450,18 +475,35 @@ export function datedSection($: ReturnType<typeof load>, url: string): Parsed {
   };
 }
 
+export type FetchedFeed = Parsed & { validators?: Validators };
+type Unchanged = { notModified: true; validators: Validators };
+
+// Subscription previews and discovery always require a complete feed.
+export function fetchFeed(
+  url: string,
+  discover: boolean,
+  previous: Validators | undefined,
+): Promise<FetchedFeed | Unchanged>;
+export function fetchFeed(
+  url: string,
+  discover?: boolean,
+): Promise<FetchedFeed>;
 export async function fetchFeed(
   url: string,
   discover = true,
-): Promise<ReturnType<typeof parseFeed>> {
-  const result = await download(url, 10_000_000);
+  previous?: Validators,
+): Promise<FetchedFeed | Unchanged> {
+  const result = await download(url, 10_000_000, 5, previous);
+  const { validators } = result;
+  if (result.notModified && validators)
+    return { notModified: true, validators };
   const text = result.body.toString("utf8");
   if (
     result.url === url &&
     result.type === "application/json" &&
     new URL(url).pathname.endsWith("/wp-json/wp/v2/posts")
   )
-    return wordpressPosts(text, url);
+    return { ...wordpressPosts(text, url), validators };
   if (
     discover &&
     /<html[\s>]/i.test(text.slice(0, 1200)) &&
@@ -477,7 +519,8 @@ export async function fetchFeed(
       result.url,
     );
     if (next && next !== url) return fetchFeed(next, false);
-    if (!next && result.url === url) return datedSection($, url);
+    if (!next && result.url === url)
+      return { ...datedSection($, url), validators };
   }
-  return { ...parseFeed(text, result.url), url };
+  return { ...parseFeed(text, result.url), url, validators };
 }

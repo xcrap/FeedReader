@@ -3,11 +3,20 @@ import {
   cachedProgress,
   clearReadingCache,
   fetchReading,
+  hasPendingReading,
   finishFolderWrites,
   renameFolderWrites,
   saveProgress,
   syncSetting,
 } from "../web/sync";
+import { syncClock } from "../web/writes";
+import {
+  defaultAutoRead,
+  hasAutoReadOverride,
+  preferences,
+  savePreferences,
+  setDefaultAutoRead,
+} from "../web/timeline";
 
 async function browserFixture(
   run: (
@@ -115,7 +124,9 @@ test("folder rename preserves deferred settings, view and positions with their o
     syncSetting("folder:Art", { layout: "list" });
     syncSetting('position:["folder:Art",true,false,0]', { top: 12 });
     syncSetting("folder:Art books", { layout: "grid" });
-    const before = [...data.values()].map((s) => JSON.parse(s));
+    const before = [...data]
+      .filter(([key]) => key.startsWith("feedreader:outbox:"))
+      .map(([, value]) => JSON.parse(value));
     const to = 'New "Art"';
     const destination = "folder:" + to;
     const position =
@@ -170,4 +181,86 @@ test("recently completed articles cannot evict an unfinished offline story", () 
     expect(cachedProgress()).toHaveLength(101);
     clearReadingCache();
     expect(await fetchReading()).toHaveLength(0);
+  }));
+
+test("offline paragraph and preference times follow the shared clock across reconnects", () =>
+  browserFixture(async (_, network) => {
+    try {
+      for (const offset of [30000, -30000]) {
+        network.onLine = false;
+        const device = Date.now();
+        const now = device + offset;
+        syncClock(now, device);
+        const first = saveProgress(9, 20);
+        const latest = saveProgress(9, 21);
+        setDefaultAutoRead(false);
+        expect(first.updated).toBeGreaterThanOrEqual(now);
+        expect(latest.updated).toBeGreaterThan(first.updated);
+        expect(latest.updated).toBeLessThan(now + 1000);
+        expect(hasPendingReading()).toBeTrue();
+        const writes: unknown[] = [];
+        globalThis.fetch = (async (_: unknown, init: RequestInit) => {
+          if (init.method === "PUT") {
+            writes.push(JSON.parse(String(init.body)));
+            return Response.json({ ok: true });
+          }
+          return Response.json({
+            state: [{ key: "autoRead", value: "true" }],
+            progress: [latest],
+          });
+        }) as unknown as typeof fetch;
+        network.onLine = true;
+        expect(await fetchReading()).toEqual([latest]);
+        expect(writes).toEqual([
+          { id: 9, paragraph: 21, full: false, updated: latest.updated },
+          { key: "autoRead", value: false, updated: expect.any(Number) },
+        ]);
+        const time = (writes[1] as { updated: number }).updated;
+        expect(time).toBeGreaterThan(latest.updated);
+        expect(time).toBeLessThan(now + 1000);
+        expect(hasPendingReading()).toBeFalse();
+        expect(defaultAutoRead()).toBeTrue();
+      }
+    } finally {
+      syncClock(0, 0);
+    }
+  }));
+
+test("layout changes inherit the scroll default and explicit folder choices retain priority", () =>
+  browserFixture(async (data) => {
+    expect(defaultAutoRead()).toBeTrue();
+    savePreferences(
+      "Design",
+      { ...preferences("Design"), layout: "grid" },
+      false,
+      "keep",
+    );
+    data.set("feedreader:folder:Art", '{"autoRead":true}');
+    setDefaultAutoRead(false);
+    expect(preferences("").autoRead).toBeFalse();
+    expect(preferences("Design", true).autoRead).toBeFalse();
+    expect(preferences("Art").autoRead).toBeTrue();
+    expect(hasAutoReadOverride("Design")).toBeFalse();
+    savePreferences(
+      "Design",
+      { ...preferences("Design"), autoRead: true },
+      false,
+      "set",
+    );
+    savePreferences(
+      "Design",
+      { ...preferences("Design"), layout: "compact" },
+      false,
+      "keep",
+    );
+    expect(hasAutoReadOverride("Design")).toBeTrue();
+    expect(preferences("Design", true).autoRead).toBeTrue();
+    savePreferences("Design", preferences("Design"), false, "reset");
+    expect(hasAutoReadOverride("Design")).toBeFalse();
+    expect(preferences("Design")).toMatchObject({
+      autoRead: false,
+      layout: "compact",
+    });
+    setDefaultAutoRead(true);
+    expect(preferences("Design").autoRead).toBeTrue();
   }));

@@ -40,6 +40,43 @@ test("plain text resumes at the same place after reopening or reflowing", () => 
   expect(reader.top(2)).toBeUndefined();
 });
 
+test("inline fragments leave the whole story available for progress after reflow", () => {
+  for (const tagName of ["STRONG", "A", "BR", "EM", "IMG"]) {
+    let height = 8000;
+    const prose = {
+      getBoundingClientRect: () => ({ top: 100, bottom: 100 + height }),
+      children: [
+        { tagName, getBoundingClientRect: () => ({ top: 100, bottom: 130 }) },
+      ],
+      childNodes: [
+        { nodeType: 3, textContent: "Additional text. ".repeat(1000) },
+      ],
+    };
+    const reader = prosePositions(prose);
+    const halfway = reader.at(4100);
+    expect(halfway).toBeGreaterThan(60000);
+    expect(reader.at(8100)).toBe(0);
+    expect(reader.top(1)).toBe(100);
+    height = 4000;
+    expect(prosePositions(prose).top(halfway)).toBeCloseTo(2100, 0);
+  }
+  const prose = {
+    getBoundingClientRect: () => ({ top: 0, bottom: 8000 }),
+    childNodes: [{ nodeType: 3, textContent: "\n " }],
+  };
+  const block = { getBoundingClientRect: prose.getBoundingClientRect };
+  expect(
+    prosePositions({ ...prose, children: [{ ...block, tagName: "P" }] }).at(
+      1000,
+    ),
+  ).toBe(1);
+  expect(
+    prosePositions({ ...prose, children: [{ ...block, tagName: "B" }] }).at(
+      1000,
+    ),
+  ).toBeGreaterThan(60000);
+});
+
 const email = "reader@example.org",
   origin = "https://reader.example.org";
 const news = {
@@ -233,12 +270,12 @@ test("full story extraction sanitizes publisher content, proxies photos and inva
   };
   expect(
     await (await request("collections/search", "POST", filter)).json(),
-  ).toEqual({ ids: [article.id] });
+  ).toEqual({ ids: [article.id], revision: expect.any(Number) });
   lib.db.exec("UPDATE articles SET link='https://example.org/new'");
   expect((await api.request(path)).status).toBe(422);
   expect(
     await (await request("collections/search", "POST", filter)).json(),
-  ).toEqual({ ids: [] });
+  ).toEqual({ ids: [], revision: expect.any(Number) });
   expect(await (await request("articles/" + article.id)).text()).toContain(
     "Short description.",
   );
@@ -275,6 +312,36 @@ test("late offline updates cannot rewind a newer paragraph or folder preference"
       (await request("reading", "PUT", { ...position, updated: bad })).status,
     ).toBe(400);
   lib.db.close();
+});
+
+test("the auto read default is validated and survives many newer positions", async () => {
+  const { lib, request } = library();
+  try {
+    const write = (value: unknown, updated = 1) =>
+      request("reading", "PUT", { key: "autoRead", value, updated });
+    for (const invalid of ["false", 1, {}, null])
+      expect((await write(invalid)).status).toBe(400);
+    expect((await write(false, 2)).status).toBe(200);
+    expect(await (await write(true)).json()).toMatchObject({ stale: true });
+    const folder = { key: "folder:Art", value: { autoRead: true }, updated: 3 };
+    expect((await request("reading", "PUT", folder)).status).toBe(200);
+    lib.db.exec(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1001)
+      INSERT INTO reader_state SELECT 'position:['||i||']', '{}', 100+i FROM n
+    `);
+    const { state } = await (await request("reading")).json();
+    expect(state).toContainEqual({
+      key: "autoRead",
+      value: "false",
+      updated: 2,
+    });
+    expect(state).toContainEqual({
+      ...folder,
+      value: JSON.stringify(folder.value),
+    });
+  } finally {
+    lib.db.close();
+  }
 });
 
 test("older unfinished stories still resume after hundreds of other stories have been completed", async () => {

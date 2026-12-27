@@ -10,6 +10,7 @@ import { mediaStore } from "./media";
 import { readingRoutes } from "./reading";
 import { subscriptionRoutes } from "./subscriptions";
 import { collectionRoutes } from "./collections";
+import { revisions } from "./revisions";
 
 const text = (x: unknown, max = 80) =>
   typeof x === "string" ? x.trim().slice(0, max) : "";
@@ -56,18 +57,34 @@ export function reader(
   app.route("/", readingRoutes(lib, media));
   app.route("/", subscriptionRoutes(lib, run, loadFeed));
   app.route("/", collectionRoutes(lib));
-  app.get("/api/library", (c) =>
-    c.json({
-      feeds: lib.feeds(),
-      articles: lib.articles().map((a) => ({
-        ...a,
-        image: !!a.image,
-        imageVersion: a.image ? Bun.hash(a.image).toString(36) : undefined,
-      })),
-      busy: sync.busy(),
-      serverTime: Date.now(),
-    }),
-  );
+  const status = () => ({
+    revisions: revisions(lib),
+    busy: sync.busy(),
+    serverTime: Date.now(),
+  });
+  const updates = db.transaction((feeds?: string) => {
+    const snapshot = status();
+    return {
+      ...snapshot,
+      feeds:
+        feeds !== undefined && String(snapshot.revisions.feeds) !== feeds
+          ? lib.feeds()
+          : undefined,
+    };
+  });
+  app.get("/api/status", (c) => c.json(updates(c.req.query("feeds"))));
+  // Read the rows and their revisions within one SQLite snapshot, even
+  // when the command line importer is writing from a different connection.
+  const library = db.transaction(() => ({
+    ...status(),
+    feeds: lib.feeds(),
+    articles: lib.articles().map((a) => ({
+      ...a,
+      image: !!a.image,
+      imageVersion: a.image ? Bun.hash(a.image).toString(36) : undefined,
+    })),
+  }));
+  app.get("/api/library", (c) => c.json(library()));
   app.get("/api/articles/:id", async (c) => {
     const story = await media.story(Number(c.req.param("id")));
     return story ? c.json(story) : c.notFound();
@@ -79,6 +96,9 @@ export function reader(
       )
       .get(Number(c.req.param("id")));
     if (!article?.image) return c.notFound();
+    const version = c.req.query("v");
+    if (version && version !== Bun.hash(article.image).toString(36))
+      return c.notFound();
     return c.req.query("size") === "card"
       ? media.thumbnail(article.image)
       : media.cached(article.image);

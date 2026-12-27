@@ -1,6 +1,18 @@
 import { LayoutGrid, List, Rows3, Grid3x3 } from "lucide-react";
-import { Modal, IconButton } from "./common";
-import type { Preferences } from "./timeline";
+import {
+  Button,
+  ButtonGroup,
+  Cluster,
+  SettingsRow,
+  Switch,
+  Toggle,
+} from "formafui/react";
+import { initialDialogFocus, Modal } from "./common";
+import {
+  defaultAutoRead,
+  hasAutoReadOverride,
+  type Preferences,
+} from "./timeline";
 
 const choices = [
   ["list", "List", List],
@@ -16,18 +28,20 @@ export function Layout({
   change: (key: Preferences["layout"]) => void;
 }) {
   return (
-    <div className="layout">
+    <ButtonGroup label="Article layout" className="layout" size="sm">
       {choices.map(([key, title, Icon]) => (
-        <IconButton
+        <Toggle
           key={key}
-          label={title + " view"}
-          aria-pressed={layout === key}
-          onClick={() => change(key)}
+          aria-label={title + " view"}
+          tone="accent"
+          size="sm"
+          pressed={layout === key}
+          onPressedChange={() => change(key)}
         >
           <Icon />
-        </IconButton>
+        </Toggle>
       ))}
-    </div>
+    </ButtonGroup>
   );
 }
 
@@ -39,19 +53,19 @@ export function FolderPreferences({
 }: {
   folder: string;
   prefs: Preferences;
-  change: (update: Partial<Preferences>) => void;
+  change: (update: Partial<Preferences>, inheritAutoRead?: boolean) => void;
   close: () => void;
 }) {
   return (
     <Modal title="Folder preferences" className="preferences" onClose={close}>
-      <p>
+      <p tabIndex={-1} ref={initialDialogFocus}>
         These settings apply to <strong>{folder}</strong> and its feeds across
         your devices.
       </p>
-      <div className="preference">
+      <Cluster className="preference" align="between" tips>
         Layout
         <Layout layout={prefs.layout} change={(layout) => change({ layout })} />
-      </div>
+      </Cluster>
       {(
         [
           ["reverse", "Oldest first"],
@@ -59,34 +73,44 @@ export function FolderPreferences({
           ["autoRead", "Mark as read on scroll"],
         ] as const
       ).map(([field, label]) => (
-        <button
-          key={field}
-          className="unread preference"
-          role="switch"
-          aria-checked={prefs[field]}
-          onClick={() => change({ [field]: !prefs[field] })}
-        >
-          {label}
-          <span />
-        </button>
+        <SettingsRow key={field} className="preference">
+          <span>{label}</span>
+          <Switch
+            checked={prefs[field]}
+            onChange={(event) =>
+              change({ [field]: event.currentTarget.checked })
+            }
+          />
+        </SettingsRow>
       ))}
+      {hasAutoReadOverride(folder) && (
+        <Button
+          variant="ghost"
+          size="sm"
+          inset="start"
+          onClick={() => change({ autoRead: defaultAutoRead() }, true)}
+        >
+          Use default ({defaultAutoRead() ? "on" : "off"})
+        </Button>
+      )}
       <div className="form-actions">
-        <button
-          className="button"
+        <Button
+          variant="secondary"
           onClick={() =>
-            change({
-              layout: "list",
-              reverse: false,
-              unread: true,
-              autoRead: true,
-            })
+            change(
+              {
+                layout: "list",
+                reverse: false,
+                unread: true,
+                autoRead: defaultAutoRead(),
+              },
+              true,
+            )
           }
         >
           Reset
-        </button>
-        <button className="button primary" onClick={close}>
-          Done
-        </button>
+        </Button>
+        <Button onClick={close}>Done</Button>
       </div>
     </Modal>
   );

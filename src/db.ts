@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
-import { articleLimit, type Subscription, type parseFeed } from "./parse";
+import { articleLimit, type Subscription, type FetchedFeed } from "./parse";
+import type { Validators } from "./network";
 
 export type Feed = Subscription & {
   id: number;
@@ -64,6 +65,16 @@ function migrate(db: Database) {
     // A successful check with no entries is recorded as zero.
     if (!column.get("feeds", "latestPublished"))
       db.exec("ALTER TABLE feeds ADD COLUMN latestPublished INTEGER");
+
+    // Keep publisher headers and redirect destinations out of the library API.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS feed_checks(
+        feedId INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE,
+        url TEXT NOT NULL, addressVersion INTEGER NOT NULL, endpoint TEXT NOT NULL,
+        etag TEXT NOT NULL, modified TEXT NOT NULL,
+        failures INTEGER NOT NULL, retryAt INTEGER NOT NULL
+      );
+    `);
 
     // SQLite cannot remove the old UNIQUE(feedId,link) constraint in place.
     // Keep every original row, including any preexisting tracking duplicates.
@@ -177,10 +188,36 @@ export function openLibrary(filename = "data/library.sqlite") {
       link=COALESCE(NULLIF(excluded.link,''),articles.link),title=excluded.title,
       snippet=COALESCE(NULLIF(excluded.snippet,''),articles.snippet),
       body=COALESCE(NULLIF(excluded.body,''),articles.body),
-      image=COALESCE(NULLIF(excluded.image,''),articles.image)
+      image=CASE WHEN articles.image=? AND articles.body=? THEN ''
+        ELSE COALESCE(NULLIF(excluded.image,''),articles.image) END
   `);
+  function setCheck(
+    source: Pick<Feed, "id" | "url" | "addressVersion">,
+    validators?: Validators,
+    failures = 0,
+    retryAt = 0,
+  ) {
+    if (!validators && !retryAt) {
+      db.query("DELETE FROM feed_checks WHERE feedId=?").run(source.id);
+      return;
+    }
+    db.query(
+      `INSERT OR REPLACE INTO feed_checks
+       (feedId,url,addressVersion,endpoint,etag,modified,failures,retryAt)
+       VALUES(?,?,?,?,?,?,?,?)`,
+    ).run(
+      source.id,
+      source.url,
+      source.addressVersion ?? 0,
+      validators?.url ?? "",
+      validators?.etag ?? "",
+      validators?.modified ?? "",
+      failures,
+      retryAt,
+    );
+  }
   const saveFeed = db.transaction(
-    (id: number, f: ReturnType<typeof parseFeed>, { refresh = false } = {}) => {
+    (id: number, f: FetchedFeed, { refresh = false } = {}) => {
       const current = feed(id);
       if (!current) return;
       const now = Date.now();
@@ -242,11 +279,14 @@ export function openLibrary(filename = "data/library.sqlite") {
           a.image,
           a.snippet,
           a.body,
+          a.legacy?.firstImage ?? null,
+          a.legacy?.body ?? null,
         );
       }
       db.query(
         "UPDATE feeds SET site=?,checked=?,lastSuccess=?,error='',url=?,addressVersion=?,latestPublished=? WHERE id=?",
       ).run(f.site, now, now, f.url, version, latestPublished, id);
+      setCheck({ id, url: f.url, addressVersion: version }, f.validators);
       // Remember ambiguity on the surviving rows before the retention limit
       // removes a sibling. This also catches distinct IDs from separate checks.
       db.query(
@@ -267,6 +307,6 @@ export function openLibrary(filename = "data/library.sqlite") {
         "SELECT id,feedId,title,link,published,image,snippet,seen,saved,opened FROM articles ORDER BY published DESC,id DESC",
       )
       .all();
-  return { db, feeds, feed, subscribe, saveFeed, articles };
+  return { db, feeds, feed, subscribe, saveFeed, setCheck, articles };
 }
 export type Library = ReturnType<typeof openLibrary>;

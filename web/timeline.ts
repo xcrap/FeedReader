@@ -33,6 +33,18 @@ type StoredPreferences = Partial<Omit<Preferences, "layout">> & {
   layout?: Preferences["layout"] | "masonry";
   unreadOnly?: boolean;
 };
+export function defaultAutoRead() {
+  return read<boolean>("autoRead", true) !== false;
+}
+export function setDefaultAutoRead(enabled: boolean) {
+  store("autoRead", enabled);
+}
+export function hasAutoReadOverride(folder: string) {
+  return (
+    typeof read<StoredPreferences>("folder:" + folder, {}).autoRead ===
+    "boolean"
+  );
+}
 export function preferences(
   folder: string,
   individualFeed = false,
@@ -51,19 +63,28 @@ export function preferences(
     reverse: prefs.reverse === true,
     unread:
       prefs.unreadOnly ?? (individualFeed ? prefs.unread === true : !!folder),
-    autoRead: prefs.autoRead !== false,
+    autoRead:
+      typeof prefs.autoRead === "boolean" ? prefs.autoRead : defaultAutoRead(),
   };
 }
 export function savePreferences(
   folder: string,
   prefs: Preferences,
   filterChanged = true,
+  autoReadChange: "set" | "keep" | "reset" = "set",
 ) {
   if (folder) {
     const key = "folder:" + folder;
     const previous = read<StoredPreferences>(key, {});
     store(key, {
       ...prefs,
+      // Changing layout must not turn an inherited value into an override.
+      autoRead:
+        autoReadChange === "keep"
+          ? previous.autoRead
+          : autoReadChange === "set"
+            ? prefs.autoRead
+            : undefined,
       unread: previous.unread,
       unreadOnly: filterChanged ? prefs.unread : previous.unreadOnly,
     });
@@ -274,6 +295,11 @@ export function useTimeline(
   const lastTop = useRef(0);
   const restore = useRef<Position | null>(null);
   const restoringReader = useRef(false);
+  const readerTarget = useRef<{
+    key: string;
+    query: string;
+    row?: HTMLElement;
+  } | null>(null);
   const baseline = useRef({ key: "", top: 0, slide: 0 });
   const key =
     positionKey(view, unread, reverse, midnight) +
@@ -306,9 +332,28 @@ export function useTimeline(
     baseline.current = { key, top, slide };
     store(key, position(page.current, slide));
   }
-  function jump(id?: number, fromReader = false) {
-    restore.current = { top: 0, id, offset: 16 };
+  function jump(id?: number, fromReader = false, next?: number) {
+    restore.current = { top: 0, id, next, offset: 16 };
     restoringReader.current = fromReader;
+    readerTarget.current = null;
+  }
+  function focusAfterReader() {
+    const root = page.current;
+    const target = readerTarget.current;
+    readerTarget.current = null;
+    if (
+      !root ||
+      !target ||
+      target.key !== key ||
+      target.query !== query ||
+      document.querySelector("dialog[open]")
+    )
+      return;
+    // The opening headline may be many screens away after keyboard navigation.
+    // A refresh can also remove the chosen row during the exit animation.
+    const row = target.row?.isConnected ? target.row : visibleStory(root);
+    const headline = row?.querySelector<HTMLButtonElement>("h3 button");
+    (headline ?? root).focus({ preventScroll: true });
   }
 
   useLayoutEffect(() => {
@@ -367,6 +412,7 @@ export function useTimeline(
     } else if (!restoringReader.current) {
       root.scrollTop = target.id ? 0 : target.top;
     }
+    if (restoringReader.current) readerTarget.current = { key, query, row };
     restoringReader.current = false;
     restore.current = null;
     lastTop.current = root.scrollTop;
@@ -411,7 +457,16 @@ export function useTimeline(
     observer.observe(target);
     return () => observer.disconnect();
   }, [limit, hasMore, key, query]);
-  return { page, end, lastTop, limit, hasMore, jump, remember };
+  return {
+    page,
+    end,
+    lastTop,
+    limit,
+    hasMore,
+    jump,
+    remember,
+    focusAfterReader,
+  };
 }
 
 export function removedView(view: string, feeds: Feed[]) {

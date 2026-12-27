@@ -1,3 +1,4 @@
+import { Button } from "formafui/react";
 import { useEffect, useRef } from "react";
 import { Brand } from "./common";
 
@@ -68,7 +69,7 @@ export default function Login() {
         </h1>
         <p>Your personal feed reader</p>
         <form method="post" action="/auth/google">
-          <button className="google">
+          <Button type="submit" className="google" size="lg">
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <path
                 fill="#4285F4"
@@ -88,7 +89,7 @@ export default function Login() {
               />
             </svg>
             Sign in with Google
-          </button>
+          </Button>
         </form>
         {reason && (
           <div role="alert">

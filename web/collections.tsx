@@ -7,6 +7,20 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Badge,
+  Button,
+  Card,
+  DatePicker,
+  FormField,
+  Input,
+  Item,
+  ItemList,
+  SelectMenu,
+  SettingsRow,
+  Switch,
+  Toggle,
+} from "formafui/react";
+import {
   BookOpen,
   Copy,
   Filter,
@@ -22,7 +36,6 @@ import {
   DialogPresence,
   IconButton,
   Modal,
-  Spinner,
   type Article,
   type Feed,
 } from "./common";
@@ -55,12 +68,12 @@ const labels = {
 };
 
 async function findCandidates(filter: SearchFilter) {
-  const { ids } = await api<{ ids: number[] }>(
+  const { ids, revision } = await api<{ ids: number[]; revision: number }>(
     "collections/search",
     "POST",
     searchCandidates(filter),
   );
-  return new Set(ids);
+  return { ids: new Set(ids), revision };
 }
 
 export function useCollections(
@@ -68,8 +81,10 @@ export function useCollections(
   articles: Article[],
   view: string,
   goto: (target: string) => void,
+  refresh?: () => Promise<Collections | undefined>,
 ) {
   const [library, setLibrary] = useState<Collections>(empty);
+  const installed = useRef<number | undefined>(undefined);
   const [problem, setProblem] = useState(false);
   const [editor, setEditor] = useState<Editor>();
   const [search, setSearch] = useState<Search>();
@@ -81,26 +96,51 @@ export function useCollections(
   useLayoutEffect(() => {
     activeSearch.current = view === "advanced" ? search : undefined;
   }, [view, search]);
-  async function reload() {
+  // Stage filters without exposing them against a different library snapshot.
+  async function prepare() {
     const current = ++version.current;
     try {
       const active = activeSearch.current;
-      const [result, ids] = await Promise.all([
+      const [result, matches] = await Promise.all([
         api<Collections>("collections"),
         active
           ? findCandidates(active.filter).catch(() => undefined)
           : undefined,
       ]);
-      if (current === version.current) {
-        setLibrary(result);
-        if (active && ids)
-          setSearch((prev) => (prev === active ? { ...active, ids } : prev));
-        setProblem(!!active && !ids);
-        return result;
-      }
+      if (current !== version.current) return;
+      return {
+        revision: result.revision,
+        consistent:
+          !active || (!!matches && matches.revision === result.revision),
+        apply() {
+          if (current !== version.current) return;
+          installed.current = result.revision;
+          setLibrary(result);
+          if (active && matches && matches.revision === result.revision)
+            setSearch((prev) =>
+              prev === active ? { ...active, ids: matches.ids } : prev,
+            );
+          setProblem(
+            !!active && (!matches || matches.revision !== result.revision),
+          );
+          return result;
+        },
+      };
     } catch {
       if (current === version.current) setProblem(true);
     }
+  }
+  async function reload() {
+    if (refresh) return refresh();
+    return (await prepare())?.apply();
+  }
+  async function candidates(filter: SearchFilter) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { ids, revision } = await findCandidates(filter);
+      if (revision === installed.current) return ids;
+      if (!attempt) await reload();
+    }
+    throw Error("The library changed. Please try again.");
   }
   const sources = useMemo(() => new Map(feeds.map((f) => [f.id, f])), [feeds]);
   const muted = useMemo(() => mutedIds(library.rules), [library.rules]);
@@ -185,6 +225,9 @@ export function useCollections(
     editor,
     setEditor,
     reload,
+    candidates,
+    prepare,
+    unavailable: () => setProblem(true),
     problem,
     library,
     search,
@@ -230,22 +273,24 @@ export function CollectionNav({
   }, [c.articles, c.muted, c.sources, smart.length, !!counter]);
   return (
     <>
-      <button
+      <Button
+        variant="ghost"
         className="nav-row"
         aria-current={c.view === "digest" ? "page" : undefined}
         title="Up to 12 stories from the past 24 hours, balanced across folders and sources"
         onClick={() => c.show("digest")}
       >
         <BookOpen /> Daily digest
-      </button>
+      </Button>
       <div className="collection-nav">
-        <button
+        <Button
+          variant="ghost"
           className="nav-row"
           aria-current={c.view === "advanced" ? "page" : undefined}
           onClick={() => c.setEditor({ page: "search" })}
         >
           <FolderSearch /> Advanced search
-        </button>
+        </Button>
         <IconButton
           label="Manage smart folders and filters"
           onClick={() => c.setEditor({ page: "manage" })}
@@ -255,7 +300,8 @@ export function CollectionNav({
       </div>
       {smart.map((rule) => (
         <div key={rule.id} className="collection-nav">
-          <button
+          <Button
+            variant="ghost"
             className="nav-row"
             aria-current={c.view === "smart:" + rule.id ? "page" : undefined}
             title={rule.name}
@@ -263,7 +309,7 @@ export function CollectionNav({
           >
             <Filter />
             <span className="truncate">{rule.name}</span>
-          </button>
+          </Button>
           {counter?.(
             rule.name,
             rule.ids.filter((id) => {
@@ -274,12 +320,15 @@ export function CollectionNav({
         </div>
       ))}
       {c.problem && (
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
+          tone="warning"
           className="collection-retry"
           onClick={retry ?? (() => void c.reload())}
         >
           Retry filters
-        </button>
+        </Button>
       )}
     </>
   );
@@ -367,7 +416,7 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
       if (page === "mute" && !filter.text.trim())
         throw new Error("Enter keywords to mute.");
       if (!preview) {
-        const ids = await findCandidates(filter);
+        const ids = await c.candidates(filter);
         if (dismissed.current) return;
         if (page === "search") {
           c.setSearch({ filter, ids, includeMuted });
@@ -443,44 +492,51 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
         aria-label="Search and filters"
       >
         {(Object.keys(labels) as Page[]).map((target) => (
-          <button
+          <Toggle
             key={target}
-            aria-pressed={page === target}
+            pressed={page === target}
+            appearance="ghost"
+            tone="accent"
+            size="sm"
             disabled={busy}
-            onClick={() => switchPage(target)}
+            onPressedChange={() => switchPage(target)}
           >
             {labels[target]}
-          </button>
+          </Toggle>
         ))}
       </div>
       {error && <p role="alert">{error}</p>}
       {page === "manage" ? (
         <div className="collection-manager">
           {c.problem && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
+              tone="warning"
               className="collection-retry"
               onClick={() => void c.reload()}
             >
               Filters may be out of date. Retry
-            </button>
+            </Button>
           )}
-          <button
+          <Item
             disabled={busy}
-            className="nav-row"
+            appearance="ghost"
+            leading={<VolumeX />}
+            trailing={<Badge count={c.muted.size} />}
             onClick={() => c.show("muted")}
           >
-            <VolumeX />
-            Muted articles<small>{c.muted.size}</small>
-          </button>
-          <button
+            Muted articles
+          </Item>
+          <Item
             disabled={busy}
-            className="nav-row"
+            appearance="ghost"
+            leading={<Copy />}
+            trailing={<Badge count={c.duplicates.length} />}
             onClick={() => c.inspectDuplicates()}
           >
-            <Copy />
-            Duplicate groups<small>{c.duplicates.length}</small>
-          </button>
+            Duplicate groups
+          </Item>
           <p>
             Muted articles keep their read status. Turn off a rule to show them
             again.
@@ -488,57 +544,69 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
           {!c.problem && !c.library.rules.length && (
             <p>No filters yet. Create a smart folder or mute keywords above.</p>
           )}
-          {c.library.rules.map((item) => (
-            <div className="collection-rule" key={item.id}>
-              <div>
-                <strong className="truncate">{item.name}</strong>
-                <small>
-                  {item.kind === "smart" ? "Smart folder" : "Keyword mute"}
-                </small>
-              </div>
-              {removing === item.id ? (
-                <>
-                  <button
-                    className="button danger"
-                    disabled={busy}
-                    onClick={() => modify(item, true)}
+          {!!c.library.rules.length && (
+            <ItemList className="collection-rules">
+              {c.library.rules.map((item) => (
+                <li key={item.id}>
+                  <Item
+                    description={
+                      item.kind === "smart" ? "Smart folder" : "Keyword mute"
+                    }
+                    actions={
+                      removing === item.id ? (
+                        <>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => modify(item, true)}
+                          >
+                            Remove rule
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setRemoving(undefined)}
+                          >
+                            Cancel
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => modify(item, false)}
+                          >
+                            {item.enabled ? "Turn off" : "Turn on"}
+                          </Button>
+                          <IconButton
+                            disabled={busy}
+                            label={"Edit " + item.name}
+                            onClick={() =>
+                              c.setEditor({ page: item.kind, rule: item })
+                            }
+                          >
+                            <Pencil />
+                          </IconButton>
+                          <IconButton
+                            disabled={busy}
+                            label={"Remove " + item.name}
+                            onClick={() => setRemoving(item.id)}
+                          >
+                            <Trash2 />
+                          </IconButton>
+                        </>
+                      )
+                    }
                   >
-                    Remove rule
-                  </button>
-                  <button
-                    className="button"
-                    onClick={() => setRemoving(undefined)}
-                  >
-                    Cancel
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    className="button"
-                    disabled={busy}
-                    onClick={() => modify(item, false)}
-                  >
-                    {item.enabled ? "Turn off" : "Turn on"}
-                  </button>
-                  <IconButton
-                    disabled={busy}
-                    label={"Edit " + item.name}
-                    onClick={() => c.setEditor({ page: item.kind, rule: item })}
-                  >
-                    <Pencil />
-                  </IconButton>
-                  <IconButton
-                    disabled={busy}
-                    label={"Remove " + item.name}
-                    onClick={() => setRemoving(item.id)}
-                  >
-                    <Trash2 />
-                  </IconButton>
-                </>
-              )}
-            </div>
-          ))}
+                    {item.name}
+                  </Item>
+                </li>
+              ))}
+            </ItemList>
+          )}
         </div>
       ) : (
         <form onSubmit={apply}>
@@ -551,11 +619,12 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
                   : "Search active sources across folders, including articles you’ve already read."}
             </p>
             {page !== "search" && (
-              <label>
-                {page === "smart" ? "Folder name" : "Filter name"}
-                <input
+              <FormField
+                label={page === "smart" ? "Folder name" : "Filter name"}
+                required={page === "smart"}
+              >
+                <Input
                   maxLength={80}
-                  required={page === "smart"}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={
@@ -564,125 +633,121 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
                       : "Defaults to keywords"
                   }
                 />
-              </label>
+              </FormField>
             )}
-            <label>
-              Keywords
-              <input
+            <FormField label="Keywords" required={page === "mute"}>
+              <Input
                 value={filter.text}
-                required={page === "mute"}
                 maxLength={200}
                 placeholder="Separate alternative phrases with commas"
                 onChange={(e) => update({ text: e.target.value })}
               />
-            </label>
+            </FormField>
             <div className="collection-pair">
-              <label>
-                Search in
-                <select
-                  value={filter.scope}
-                  onChange={(e) =>
-                    update({ scope: e.target.value as SearchFilter["scope"] })
-                  }
-                >
-                  <option value="any">Entire article</option>
-                  <option value="title">Title</option>
-                  <option value="body">Article body</option>
-                </select>
-              </label>
+              <SelectMenu<SearchFilter["scope"]>
+                label="Search in"
+                search="never"
+                value={filter.scope}
+                onValueChange={(scope) => update({ scope })}
+                options={[
+                  { value: "any", label: "Entire article" },
+                  { value: "title", label: "Title" },
+                  { value: "body", label: "Article body" },
+                ]}
+              />
               {page !== "mute" && (
-                <label>
-                  Status
-                  <select
-                    value={filter.state}
-                    onChange={(e) =>
-                      update({ state: e.target.value as SearchFilter["state"] })
-                    }
-                  >
-                    <option value="all">All articles</option>
-                    <option value="unread">Unread</option>
-                    <option value="read">Archives</option>
-                    <option value="saved">Read later</option>
-                  </select>
-                </label>
+                <SelectMenu<SearchFilter["state"]>
+                  label="Status"
+                  search="never"
+                  value={filter.state}
+                  onValueChange={(state) => update({ state })}
+                  options={[
+                    { value: "all", label: "All articles" },
+                    { value: "unread", label: "Unread" },
+                    { value: "read", label: "Archives" },
+                    { value: "saved", label: "Read later" },
+                  ]}
+                />
               )}
             </div>
             <div className="collection-pair">
-              <label>
-                Folder
-                <select
-                  value={filter.folder}
-                  onChange={(e) => update({ folder: e.target.value, feed: 0 })}
-                >
-                  <option value="">All folders</option>
-                  {filter.folder && !folders.includes(filter.folder) && (
-                    <option disabled value={filter.folder}>
-                      {filter.folder} (unavailable)
-                    </option>
-                  )}
-                  {folders.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Source
-                <select
-                  value={filter.feed}
-                  onChange={(e) => update({ feed: Number(e.target.value) })}
-                >
-                  <option value={0}>All sources</option>
-                  {!!filter.feed &&
-                    !sources.some((f) => f.id === filter.feed) && (
-                      <option disabled value={filter.feed}>
-                        Unavailable source
-                      </option>
-                    )}
-                  {sources.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <SelectMenu
+                label="Folder"
+                search="auto"
+                value={filter.folder}
+                onValueChange={(folder) => update({ folder, feed: 0 })}
+                options={[
+                  { value: "", label: "All folders" },
+                  ...(filter.folder && !folders.includes(filter.folder)
+                    ? [
+                        {
+                          value: filter.folder,
+                          label: filter.folder + " (unavailable)",
+                          disabled: true,
+                        },
+                      ]
+                    : []),
+                  ...folders.map((folder) => ({
+                    value: folder,
+                    label: folder,
+                  })),
+                ]}
+              />
+              <SelectMenu
+                label="Source"
+                search="auto"
+                value={String(filter.feed)}
+                onValueChange={(feed) => update({ feed: Number(feed) })}
+                options={[
+                  { value: "0", label: "All sources" },
+                  ...(filter.feed && !sources.some((f) => f.id === filter.feed)
+                    ? [
+                        {
+                          value: String(filter.feed),
+                          label: "Unavailable source",
+                          disabled: true,
+                        },
+                      ]
+                    : []),
+                  ...sources.map((f) => ({
+                    value: String(f.id),
+                    label: f.title,
+                  })),
+                ]}
+              />
             </div>
             <div className="collection-pair">
-              <label>
-                From
-                <input
-                  type="date"
-                  min="1970-01-02"
-                  value={localDay(filter.since)}
-                  onChange={(e) => update({ since: dateBound(e.target.value) })}
-                />
-              </label>
-              <label>
-                Through
-                <input
-                  type="date"
-                  min={localDay(filter.since) || "1970-01-02"}
-                  value={localDay(filter.until, true)}
-                  onChange={(e) =>
-                    update({ until: dateBound(e.target.value, true) })
-                  }
-                />
-              </label>
+              <DatePicker
+                label="From"
+                min="1970-01-02"
+                fullWidth
+                value={localDay(filter.since)}
+                onValueChange={(day) => update({ since: dateBound(day) })}
+              />
+              <DatePicker
+                label="Through"
+                min={localDay(filter.since) || "1970-01-02"}
+                fullWidth
+                value={localDay(filter.until, true)}
+                onValueChange={(day) => update({ until: dateBound(day, true) })}
+              />
             </div>
             {page === "search" && (c.muted.size > 0 || includeMuted) && (
-              <button
-                type="button"
-                className="unread collection-include"
-                role="switch"
-                aria-checked={includeMuted}
-                onClick={() => setIncludeMuted(!includeMuted)}
-              >
-                <span /> Include muted articles
-              </button>
+              <SettingsRow>
+                <span>Include muted articles</span>
+                <Switch
+                  checked={includeMuted}
+                  onChange={(e) => setIncludeMuted(e.target.checked)}
+                />
+              </SettingsRow>
             )}
             {preview && (
-              <div role="status" className="collection-preview">
+              <Card
+                role="status"
+                className="collection-preview"
+                appearance="soft"
+                size="sm"
+              >
                 <strong>
                   {preview.length} {preview.length === 1 ? "match" : "matches"}
                 </strong>
@@ -694,12 +759,12 @@ function CollectionEditor({ c, editor }: { c: Controller; editor: Editor }) {
                 {preview.length > 4 && (
                   <small>Showing the four newest matches.</small>
                 )}
-              </div>
+              </Card>
             )}
-            <button type="submit" className="button primary">
-              {busy ? <Spinner /> : page === "search" ? <Search /> : <Filter />}
+            <Button type="submit" size="lg" loading={busy} fullWidth>
+              {page === "search" ? <Search /> : <Filter />}
               {action}
-            </button>
+            </Button>
           </fieldset>
         </form>
       )}

@@ -1,13 +1,26 @@
-import type { ReactNode } from "react";
+import { Cluster } from "formafui/react";
+import { memo, type ReactNode } from "react";
 import type { Preferences } from "./timeline";
 
-export function StoryList({
-  layout,
-  children,
-}: {
+type StoryListProps = {
   layout: Preferences["layout"];
   children: ReactNode;
-}) {
-  const classes = layout === "grid5" ? "grid grid5" : layout;
-  return <div className={"stories " + classes}>{children}</div>;
-}
+  behindReader?: boolean;
+};
+
+// Keep the inert list still while reading. Closing the reader always renders
+// the latest rows and actions before the timeline measures its destination.
+export const StoryList = memo(
+  function StoryList({ layout, children }: StoryListProps) {
+    const classes = layout === "grid5" ? "grid grid5" : layout;
+    return (
+      <Cluster tips className={"stories " + classes}>
+        {children}
+      </Cluster>
+    );
+  },
+  (previous, next) =>
+    !!previous.behindReader &&
+    !!next.behindReader &&
+    previous.layout === next.layout,
+);

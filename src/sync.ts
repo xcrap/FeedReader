@@ -1,5 +1,6 @@
 import { fetchFeed } from "./parse";
 import type { Feed, Library } from "./db";
+import { HttpFailure, type Validators } from "./network";
 
 export async function pool<T>(
   entries: T[],
@@ -50,6 +51,38 @@ export function feedFailure(error: unknown) {
   return "Could not reach this feed.";
 }
 
+const minute = 60_000;
+const unavailableDelay = 12 * 60 * minute;
+
+function transient(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code || error.name;
+  return (
+    /^(?:AbortError|TimeoutError|ABORT_ERR|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPIPE)$/.test(
+      code,
+    ) ||
+    /^(?:HTTP (?:408|425|429|5\d\d)|Connection interrupted)$/.test(
+      error.message,
+    )
+  );
+}
+
+// Only the scheduler waits for backoff. An explicit retry always runs now.
+export function dueFeedIds(lib: Library, now = Date.now()) {
+  return lib.db
+    .query<{ id: number }, [number, number, number]>(
+      `SELECT f.id FROM feeds f LEFT JOIN feed_checks c
+         ON c.feedId=f.id AND c.url=f.url AND c.addressVersion=f.addressVersion
+       WHERE f.paused=0 AND
+         CASE WHEN f.checked=0 THEN 0
+              WHEN f.error='' THEN f.checked+?
+              WHEN c.retryAt>f.checked THEN c.retryAt
+              ELSE f.checked+? END <= ?`,
+    )
+    .all(15 * minute, unavailableDelay, now)
+    .map((row) => row.id);
+}
+
 // A feed can be paused and resumed while the same request is in flight.
 // In that case the stored URL, checked timestamp and paused flag all match
 // again. Invalidate the old request independently of those persisted fields.
@@ -68,6 +101,7 @@ async function refresh(lib: Library, feed: Feed, load: typeof fetchFeed) {
     const stored = lib.feed(feed.id);
     return (
       stored?.url === feed.url &&
+      stored.addressVersion === feed.addressVersion &&
       stored.checked === feed.checked &&
       !stored.paused
     );
@@ -94,31 +128,77 @@ async function loadCurrent(
       ...(!feed.checked && feed.site ? [https(feed.site)] : []),
     ]),
   ];
+  const state = lib.db
+    .query<Validators & { failures: number }, [number, string, number]>(
+      `SELECT endpoint AS url,etag,modified,failures FROM feed_checks
+       WHERE feedId=? AND url=? AND addressVersion=?`,
+    )
+    .get(feed.id, feed.url, feed.addressVersion ?? 0);
+  const previous = state?.url ? state : undefined;
   let reason = "Could not reach this feed.";
+  let failure: unknown;
   for (const url of urls) {
     let parsed;
+    const validators = url === feed.url ? previous : undefined;
     try {
-      parsed = await load(url);
+      parsed = await load(url, true, validators);
     } catch (error) {
       if (!current()) return;
-      if (url === feed.url) reason = feedFailure(error);
+      // A speculative HTTPS upgrade or site discovery can return its own
+      // Retry-After. Only the subscribed endpoint can delay that subscription.
+      if (url === feed.url) {
+        reason = feedFailure(error);
+        failure = error;
+        if (error instanceof HttpFailure && error.retryAt > Date.now()) break;
+      }
       continue;
     }
-    // An edit, removal or newer refresh can finish while the request runs.
-    if (!current()) return;
+    // Recheck identity under the same write lock as the update. A 304
+    // validates our saved batch, including latestPublished, without replacing it.
     try {
-      lib.saveFeed(feed.id, parsed, { refresh: true });
+      lib.db
+        .transaction(() => {
+          if (!current()) return;
+          if ("notModified" in parsed) {
+            if (!validators || parsed.validators.url !== validators.url)
+              throw new Error("Missing feed validators");
+            const now = Date.now();
+            lib.db
+              .query(
+                "UPDATE feeds SET checked=?,lastSuccess=?,error='' WHERE id=?",
+              )
+              .run(now, now, feed.id);
+            lib.setCheck(feed, parsed.validators);
+          } else lib.saveFeed(feed.id, parsed, { refresh: true });
+        })
+        .immediate();
       return;
     } catch {
       reason = "Could not save this feed.";
+      failure = undefined;
       break;
     }
   }
   lib.db
-    .query(
-      "UPDATE feeds SET checked=?,error=? WHERE id=? AND url=? AND checked=? AND paused=0",
-    )
-    .run(Date.now(), reason, feed.id, feed.url, feed.checked);
+    .transaction(() => {
+      if (!current()) return;
+      const now = Date.now();
+      const failures = transient(failure)
+        ? Math.min((state?.failures ?? 0) + 1, 9)
+        : 0;
+      const delay = failures
+        ? Math.min(5 * minute * 2 ** (failures - 1), unavailableDelay)
+        : unavailableDelay;
+      const retryAt = Math.max(
+        now + delay,
+        failure instanceof HttpFailure ? failure.retryAt : 0,
+      );
+      lib.db
+        .query("UPDATE feeds SET checked=?,error=? WHERE id=?")
+        .run(now, reason, feed.id);
+      lib.setCheck(feed, previous, failures, retryAt);
+    })
+    .immediate();
 }
 
 export function synchronizer(lib: Library, load = fetchFeed) {

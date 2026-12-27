@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useMemo,
 } from "react";
+import { Button, Callout, Cluster } from "formafui/react";
 import {
   CloudDownload,
   CloudOff,
@@ -16,7 +17,7 @@ import {
 import { api, Spinner, useDialogClosing, type Article } from "./common";
 import { Gallery, type BoardAction, type Slide } from "./Gallery";
 import { imageUrl } from "./images";
-import { downloadBody } from "./offline";
+import { downloadBody, type DownloadAction } from "./offline";
 import { failPhoto, preparePhoto, showPhoto } from "./photos";
 
 type ArticleBody = {
@@ -32,7 +33,10 @@ export type ReadingProgress = {
   onProgress?: (id: number, paragraph: number, full?: boolean) => void;
 };
 
-type Block = { getBoundingClientRect(): { top: number; bottom: number } };
+type Block = {
+  tagName?: string;
+  getBoundingClientRect(): { top: number; bottom: number };
+};
 
 // A long headline or portrait cover can fill more than a screen. Until
 // the reader actually reaches the prose, reopening should show the cover.
@@ -48,21 +52,37 @@ export function paragraphAt(blocks: readonly Block[], edge: number) {
 // 180,000 characters, so even repeated <p> tags yield at most 60,000 blocks.
 // Higher positions can encode a fraction of the prose without mistaking an
 // old paragraph number for that fraction if a publisher changes format.
-export function prosePositions(prose: Block & { children: ArrayLike<Block> }) {
+export function prosePositions(
+  prose: Block & {
+    children: ArrayLike<Block>;
+    childNodes?: ArrayLike<Pick<Node, "nodeType" | "textContent">>;
+  },
+) {
   const blocks = Array.from(prose.children);
+  // A root link, line break or bold word does not describe the text around
+  // it. Use a fraction whenever paragraph anchors would miss part of the text.
+  const paragraphs =
+    blocks.length > 0 &&
+    !blocks.some((el) =>
+      /^(a|b|br|code|em|i|span|strong)$/i.test(el.tagName ?? ""),
+    ) &&
+    !Array.from(prose.childNodes ?? []).some(
+      (node) => node.nodeType === 3 && node.textContent?.trim(),
+    );
   const firstText = 60001;
   const steps = 100000 - firstText + 1;
   return {
     at(edge: number) {
-      if (blocks.length) return paragraphAt(blocks, edge);
+      if (paragraphs) return paragraphAt(blocks, edge);
       const { top, bottom } = prose.getBoundingClientRect();
       if (edge < top || edge >= bottom) return 0;
       return firstText + Math.floor(((edge - top) / (bottom - top)) * steps);
     },
     top(position: number) {
-      if (blocks.length)
+      // Older versions also stored element indexes for mixed text.
+      if (position < firstText)
         return blocks[position - 1]?.getBoundingClientRect().top;
-      if (position < firstText || position > 100000) return;
+      if (paragraphs || position > 100000) return;
       const { top, bottom } = prose.getBoundingClientRect();
       return top + ((position - firstText) / steps) * (bottom - top);
     },
@@ -74,8 +94,9 @@ type ReaderProps = ReadingProgress & {
   onLoaded: (id: number) => void;
   onBoard?: BoardAction;
   offline?: boolean;
+  offlineFull?: boolean;
   disconnected?: boolean;
-  onOffline?: (article: Article, full?: boolean) => void;
+  onOffline?: (article: Article, action: DownloadAction) => void;
 };
 
 export function ReaderBody({
@@ -86,6 +107,7 @@ export function ReaderBody({
   onProgress,
   onBoard,
   offline,
+  offlineFull,
   disconnected,
   onOffline,
 }: ReaderProps) {
@@ -277,19 +299,26 @@ export function ReaderBody({
   }
   if (result === "error")
     return (
-      <div className="reader-error" role="alert">
-        <p>Couldn’t load this article.</p>
-        <button
-          className="button"
-          onClick={() => {
-            setSummary(null);
-            setLocal(!!disconnected);
-            setAttempt((n) => n + 1);
-          }}
-        >
-          Retry
-        </button>
-      </div>
+      <Callout
+        role="alert"
+        tone="warning"
+        layout="inline"
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setSummary(null);
+              setLocal(!!disconnected);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Retry
+          </Button>
+        }
+      >
+        Couldn’t load this article.
+      </Callout>
     );
   if (!result)
     return (
@@ -300,43 +329,70 @@ export function ReaderBody({
   const { cover } = result;
   return (
     <>
-      <div className="reader-actions">
+      <Cluster className="reader-actions">
         {a.link && !local && !disconnected && (
-          <button
+          <Button
+            variant="secondary"
             className="button"
             aria-pressed={full}
-            disabled={loading}
+            loading={loading}
             onClick={() => setWantFull(!full)}
           >
-            {loading ? <Spinner /> : <FileText />}
+            <FileText />
             {full
               ? "Show feed version"
               : failed
                 ? "Retry full article"
                 : "Full article"}
-          </button>
+          </Button>
         )}
         {onBoard && (
-          <button className="button" onClick={() => onBoard(a)}>
+          <Button
+            variant="secondary"
+            className="button"
+            onClick={() => onBoard(a)}
+          >
             <LayoutPanelTop /> Save to board
-          </button>
+          </Button>
         )}
+        {onOffline &&
+          offline &&
+          full &&
+          !offlineFull &&
+          !local &&
+          !disconnected && (
+            <Button
+              variant="secondary"
+              className="button"
+              onClick={() => onOffline(a, "upgrade")}
+            >
+              <CloudDownload /> Upgrade offline copy
+            </Button>
+          )}
         {onOffline && (
-          <button
+          <Button
+            variant="secondary"
             className="button"
             aria-pressed={offline}
             disabled={loading && !offline}
-            onClick={() => onOffline(a, full)}
+            onClick={() =>
+              onOffline(a, offline ? "remove" : full ? "saveFull" : "save")
+            }
           >
             {offline ? <CloudOff /> : <CloudDownload />}
             {offline ? "Remove offline copy" : "Save offline"}
-          </button>
+          </Button>
         )}
-      </div>
+      </Cluster>
       {failed && (
-        <p className="reader-error" role="status">
+        <Callout
+          className="reader-error"
+          role="status"
+          tone="warning"
+          size="sm"
+        >
           Full text unavailable. Showing the feed version.
-        </p>
+        </Callout>
       )}
       <div
         ref={content}
@@ -395,13 +451,13 @@ export function ReaderBody({
         )}
       </div>
       {onBoard && quote && (
-        <button
+        <Button
           className="button save-quote"
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => onBoard(a, undefined, quote)}
         >
           <Quote /> Save quote to board
-        </button>
+        </Button>
       )}
       {gallery && (
         <Gallery

@@ -63,12 +63,14 @@ function setup() {
   const errors: string[] = [];
   let delay: Promise<void> | undefined;
   const writes: string[] = [];
+  const failOnce = new Set<string>();
   const serve = (port: number) =>
     Bun.serve({
       hostname: "127.0.0.1",
       port,
       async fetch(req): Promise<Response> {
         const path = new URL(req.url).pathname;
+        if (failOnce.delete(path)) return new Response(null, { status: 503 });
         if (path.startsWith("/api/icons/"))
           return new Response(null, { status: 404 });
         if (path === "/api/articles" && req.method === "PATCH") {
@@ -122,7 +124,7 @@ function setup() {
     });
   }
   lib.db.exec("UPDATE articles SET seen=1 WHERE title='Blue article 8'");
-  async function visit(mobile = false) {
+  async function visit(mobile = false, skew = 0) {
     const page = await browser.newPage({
       baseURL: origin,
       viewport: mobile
@@ -143,6 +145,7 @@ function setup() {
         sameSite: "Lax",
       },
     ]);
+    if (skew) await page.clock.install({ time: new Date(Date.now() + skew) });
     await page.goto(origin);
     await page
       .locator("main.page .stories, main.page .caught-up")
@@ -154,6 +157,7 @@ function setup() {
     lib,
     errors,
     writes,
+    failOnce,
     visit,
     article: (title: string) => lib.articles().find((a) => a.title === title)!,
     hold: (work: Promise<void>) => {
@@ -171,13 +175,327 @@ function setup() {
   };
 }
 async function folder(p: Page, name: string) {
-  if (await button(p, "Show sidebar").isVisible())
+  if (
+    !(await p.locator("dialog.drawer[open]").count()) &&
+    (await button(p, "Show sidebar").isVisible())
+  )
     await button(p, "Show sidebar").click();
   await p.locator(".folder-row .nav-row").filter({ hasText: name }).click();
   await p.getByRole("heading", { level: 1, name, exact: true }).waitFor();
 }
 
 try {
+  await scenario(
+    "Unchanged polls, feed health, reading and mute revisions",
+    async ({ visit, lib, article }) => {
+      const p = await visit();
+      const seen: string[] = [];
+      p.on("request", (r) => {
+        if (r.method() === "GET" && !r.url().includes("/api/icons/"))
+          seen.push(new URL(r.url()).pathname);
+      });
+      const poll = async () => {
+        const reply = p.waitForResponse(
+          (r) => new URL(r.url()).pathname === "/api/status",
+        );
+        await p.evaluate(() =>
+          document.dispatchEvent(new Event("visibilitychange")),
+        );
+        const res = await reply;
+        assert(res.ok());
+        const status = await res.json();
+        assert(!status.articles);
+        await p.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve()),
+              ),
+            ),
+        );
+        return status;
+      };
+      await poll();
+      await p.waitForFunction(
+        () => localStorage.getItem("feedreader:view") !== null,
+      );
+      seen.length = 0;
+      await p.evaluate(async () => {
+        Object.defineProperty(document, "hidden", {
+          value: true,
+          configurable: true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        Reflect.deleteProperty(document, "hidden");
+      });
+      for (let i = 0; i < 10; i++) await poll();
+      assert.deepEqual(seen, Array(10).fill("/api/status"));
+      lib.db.exec(
+        "UPDATE feeds SET error='Temporary outage' WHERE folder='Orange'",
+      );
+      const { feeds } = await poll();
+      assert(
+        feeds.some((f: { error: string }) => f.error === "Temporary outage"),
+      );
+      assert(!seen.includes("/api/library"));
+      lib.db
+        .query("INSERT INTO progress VALUES(?,?,?,?)")
+        .run(article("Orange article 1").id, 7, 0, Date.now());
+      await poll();
+      await button(p, "Continue reading").waitFor();
+      assert(seen.includes("/api/reading"));
+      assert(!seen.includes("/api/library"));
+      assert(!seen.includes("/api/collections"));
+      lib.db
+        .query(
+          "INSERT INTO feedreader_rules(name,kind,filter) VALUES('Muted','mute',?)",
+        )
+        .run(
+          JSON.stringify({
+            text: "Orange article 1",
+            folder: "",
+            state: "all",
+            scope: "title",
+            since: 0,
+            until: 0,
+            feed: 0,
+          }),
+        );
+      await poll();
+      assert(seen.includes("/api/collections"));
+      assert(!seen.includes("/api/library"));
+      assert.equal(await button(p, "Orange article 1").count(), 0);
+      lib.db.exec("UPDATE articles SET saved=1 WHERE title='Blue article 1'");
+      await poll();
+      assert(seen.includes("/api/library"));
+      await p.locator("article .save[aria-pressed=true]").first().waitFor();
+      assert.equal(article("Orange article 1").seen, 0);
+    },
+  );
+
+  await scenario(
+    "Keyboard reading ahead restores the current headline and fresh controls",
+    async ({ visit, article }) => {
+      const p = await visit();
+      await p.emulateMedia({ reducedMotion: "no-preference" });
+      await folder(p, "Blue");
+      await button(p, "Blue article 1").click();
+      await p.locator("dialog.reader .prose").waitFor();
+      for (let n = 2; n <= 52; n++) {
+        if (n === 8) continue;
+        await p.keyboard.press("j");
+        await p
+          .getByRole("heading", {
+            level: 2,
+            name: "Blue article " + n,
+            exact: true,
+          })
+          .waitFor();
+      }
+      await p.keyboard.press("s");
+      await until(() => article("Blue article 52").saved > 0);
+      await p.keyboard.press("Escape");
+      await p.locator("dialog.reader").waitFor({ state: "detached" });
+      await p.waitForFunction(
+        () => document.activeElement?.textContent === "Blue article 52",
+      );
+      const top = () => p.locator("main.page").evaluate((el) => el.scrollTop);
+      const baseline = await top();
+      assert(baseline > 5000);
+      await p.keyboard.press("Tab");
+      assert(Math.abs((await top()) - baseline) < 2);
+      const row = p
+        .locator("article")
+        .filter({ has: button(p, "Blue article 52") });
+      await row.getByRole("button", { name: "Remove bookmark" }).click();
+      await until(() => !article("Blue article 52").saved);
+      assert.equal(article("Blue article 53").seen, 0);
+    },
+  );
+
+  await scenario(
+    "Mobile defaults, explicit folder choice, Reset and article menu",
+    async ({ visit, article }) => {
+      const p = await visit(true);
+      await p.setViewportSize({ width: 320, height: 680 });
+      const toggle = p.getByRole("switch", { name: "Mark as read on scroll" });
+      await button(p, "Show sidebar").click();
+      await button(p, "Settings").click();
+      await toggle.uncheck();
+      await button(p, "Close").click();
+      await p.locator("dialog.manage").waitFor({ state: "detached" });
+      await folder(p, "Blue");
+      await button(p, "Folder preferences").click();
+      assert(!(await toggle.isChecked()));
+      await toggle.check();
+      await button(p, "Done").click();
+      await folder(p, "Green");
+      await button(p, "Folder preferences").click();
+      assert(!(await toggle.isChecked()));
+      await button(p, "Done").click();
+      await folder(p, "Blue");
+      await p.reload();
+      await button(p, "Folder preferences").click();
+      assert(await toggle.isChecked());
+      await button(p, "Use default (off)").click();
+      assert(!(await toggle.isChecked()));
+      await toggle.check();
+      await button(p, "Reset").click();
+      assert(!(await toggle.isChecked()));
+      await button(p, "Done").click();
+      await p.locator("dialog").waitFor({ state: "detached" });
+      await button(p, "Article actions").click();
+      await p.getByRole("menuitem", { name: "Mark read" }).click();
+      await until(() => !!article("Blue article 1").seen);
+      await button(p, "Archives").click();
+      await button(p, "Article actions").click();
+      await p.getByRole("menuitem", { name: "Mark unread" }).click();
+      await until(() => !article("Blue article 1").seen);
+      assert(!article("Blue article 1").opened);
+    },
+  );
+
+  await scenario(
+    "Mixed inline text restores from a device with a slow clock",
+    async ({ visit, article, lib }) => {
+      const id = article("Green article 1").id;
+      lib.db
+        .query(
+          "UPDATE articles SET body='<strong>Intro</strong> '||body WHERE id=?",
+        )
+        .run(id);
+      const p = await visit(false, -30000);
+      await folder(p, "Green");
+      await button(p, "Green article 1").click();
+      await p.locator(".prose strong").waitFor();
+      await p.locator(".reading").evaluate((el) => (el.scrollTop = 1250));
+      const progress = () =>
+        lib.db
+          .query<{ paragraph: number; updated: number }, [number]>(
+            "SELECT paragraph,updated FROM progress WHERE id=?",
+          )
+          .get(id);
+      await until(() => !!progress()?.paragraph);
+      assert(progress()!.paragraph >= 60001);
+      assert(Math.abs(progress()!.updated - Date.now()) < 5000);
+      await p.keyboard.press("Escape");
+      await p.reload();
+      await button(p, "Continue reading").click();
+      await p.waitForFunction(
+        () =>
+          Math.abs(document.querySelector(".reading")!.scrollTop - 1250) < 5,
+      );
+    },
+  );
+  await scenario(
+    "Versioned offline cover survives replacement but never an expired session",
+    async ({ visit, article, lib }) => {
+      const id = article("Orange article 1").id;
+      const url = "https://example.org/a.jpg";
+      const version = Bun.hash(url).toString(36);
+      lib.db.query("UPDATE articles SET image=? WHERE id=?").run(url, id);
+      for (const source of [url, "card:" + url])
+        lib.db
+          .query("INSERT INTO media VALUES(?,?,?,?)")
+          .run(source, Buffer.from("original"), "image/webp", Date.now());
+      const p = await visit();
+      await folder(p, "Orange");
+      await button(p, "Article actions").click();
+      await p.getByRole("menuitem", { name: "Save offline" }).click();
+      await p.getByText("Saved for offline reading").waitFor();
+      await p.waitForFunction(() => !!navigator.serviceWorker.controller);
+      lib.db
+        .query("UPDATE articles SET image=? WHERE id=?")
+        .run("https://example.org/b.jpg", id);
+      const fetchPhoto = (size: string) =>
+        p.evaluate(
+          async (path) => {
+            const response = await fetch(path, { cache: "no-store" });
+            return [response.status, await response.text()];
+          },
+          "/api/images/" + id + "?size=" + size + "&v=" + version,
+        );
+      for (const size of ["card", "full"])
+        assert.deepEqual(await fetchPhoto(size), [200, "original"]);
+      lib.db.exec("DELETE FROM sessions");
+      assert.equal((await fetchPhoto("full"))[0], 401);
+      assert(!(await p.evaluate(() => caches.has("feedreader-downloads"))));
+    },
+  );
+  await scenario(
+    "Offline digest retries one failure and survives disconnection without a reload",
+    async ({ visit, failOnce, stop, start, lib }) => {
+      const p = await visit();
+      await button(p, "Daily digest").click();
+      const rows = p.locator("main article");
+      const edition = await rows.evaluateAll((els) =>
+        els.map((el) => Number(el.dataset.articleId)),
+      );
+      assert.equal(edition.length, 12);
+      const failed = edition[2]!;
+      const title = lib.articles().find((a) => a.id === failed)!.title;
+      failOnce.add("/api/articles/" + failed);
+      await button(p, "Save digest offline (12)").click();
+      await button(p, "Retry " + title).waitFor();
+      await button(p, "Retry " + title).click();
+      await p.getByText("Digest saved offline").waitFor();
+      await p.waitForFunction(() => !!navigator.serviceWorker.controller);
+      assert.equal(lib.articles().filter((a) => a.opened).length, 0);
+      await stop();
+      await p.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await p.locator(".offline-hint").waitFor();
+      const downloaded = await rows.evaluateAll((els) =>
+        els.map((el) => Number(el.dataset.articleId)),
+      );
+      assert.deepEqual(downloaded.sort(), edition.sort());
+      await button(p, title).click();
+      await p.locator(".prose").waitFor();
+      start();
+    },
+  );
+
+  await scenario(
+    "Summary survives failed upgrade and full text reopens offline",
+    async ({ visit, article, lib, failOnce, stop, start }) => {
+      const id = article("Orange article 1").id,
+        link = "https://example.org/hills";
+      lib.db.query("UPDATE articles SET link=? WHERE id=?").run(link, id);
+      lib.db
+        .query("INSERT INTO full_stories VALUES(?,?,?,?)")
+        .run(id, link, "<p>Complete mountain story</p>", Date.now());
+      const p = await visit(true);
+      await folder(p, "Orange");
+      await button(p, "Orange article 1").click();
+      await button(p, "Save offline").click();
+      await p.getByText("Saved for offline reading").waitFor();
+      await button(p, "Full article").click();
+      await p.getByText("Complete mountain story").waitFor();
+      failOnce.add("/api/articles/" + id + "/full");
+      await button(p, "Upgrade offline copy").click();
+      await p.getByText("Could not download this story.").waitFor();
+      const body = await p.evaluate(
+        async (id) =>
+          (await (
+            await caches.open("feedreader-downloads")
+          ).match("/api/articles/" + id))!.json(),
+        id,
+      );
+      assert.equal(body.offlineFull, false);
+      assert(body.body.includes("Paragraph 1"));
+      await button(p, "Upgrade offline copy").click();
+      await p.getByText("Full article saved offline").waitFor();
+      await stop();
+      await p.reload();
+      await p.locator(".offline-hint").waitFor();
+      await button(p, "Orange article 1").click();
+      await p.getByText("Complete mountain story").waitFor();
+      start();
+    },
+  );
+
   await scenario(
     "Deep restoration, intentional scrolling, refresh and Archives",
     async ({ visit, lib }) => {
@@ -495,6 +813,127 @@ try {
     },
   );
 
+  await scenario(
+    "Keyboard focus on mobile navigation, search and folder preferences",
+    async ({ visit }) => {
+      const p = await visit(true);
+      await button(p, "Show sidebar").press("Enter");
+      const drawer = p.getByRole("dialog", { name: "Navigation" });
+      await drawer.waitFor();
+      await p.keyboard.press("Escape");
+      await drawer.waitFor({ state: "detached" });
+      await p.keyboard.press("Control+k");
+      await p.locator("input[type=search]:focus").waitFor();
+      await p.keyboard.press("Escape");
+      await drawer.waitFor({ state: "detached" });
+      await folder(p, "Blue");
+      await p.locator("dialog.drawer").waitFor({ state: "detached" });
+      await button(p, "Folder preferences").press("Enter");
+      const prefs = p.getByRole("dialog", { name: "Folder preferences" });
+      await prefs.waitFor();
+      await p.keyboard.press("Escape");
+      await prefs.waitFor({ state: "detached" });
+    },
+  );
+  await scenario(
+    "Mobile folder preferences and offline confirmation above the reader",
+    async ({ visit }) => {
+      const p = await visit(true);
+      await folder(p, "Blue");
+      await button(p, "Folder preferences").click();
+      const dialog = p.getByRole("dialog", { name: "Folder preferences" });
+      const autoRead = dialog.getByRole("switch", {
+        name: "Mark as read on scroll",
+      });
+      assert(await autoRead.isChecked());
+      await autoRead.click();
+      assert(!(await autoRead.isChecked()));
+      await dialog.getByRole("button", { name: "5 column grid view" }).click();
+      await button(p, "Done").click();
+      await p.locator("main .stories.grid5").waitFor();
+      await button(p, "Blue article 1").click();
+      await button(p, "Save offline").click();
+      await p.getByText("Saved for offline reading").waitFor();
+      // An element behind a native dialog can have a visible bounding box.
+      await p.waitForFunction(() => {
+        const toast = document.querySelector('[data-fui="toast"]');
+        if (!toast) return false;
+        const { x, y, width, height } = toast.getBoundingClientRect();
+        return toast.contains(
+          document.elementFromPoint(x + width / 2, y + height / 2),
+        );
+      });
+    },
+  );
+  await scenario(
+    "Search menus, calendar dismissal and saving a result to a board",
+    async ({ visit }) => {
+      const p = await visit();
+      await button(p, "Advanced search").click();
+      await p.getByRole("textbox", { name: "Keywords" }).fill("article");
+      await button(p, "Search in Entire article").click();
+      await p.getByRole("option", { name: "Title", exact: true }).click();
+      await button(p, "Folder All folders").click();
+      await p.getByRole("option", { name: "Orange", exact: true }).click();
+      await button(p, "Choose date").click();
+      await p.keyboard.press("Escape");
+      await button(p, "Search library").click();
+      await button(p, "Orange article 1").waitFor();
+      assert.equal(await p.locator("main article").count(), 1);
+      await button(p, "Orange article 1").click();
+      await button(p, "Save to board").click();
+      await p.getByRole("textbox", { name: "Board name" }).fill("Landscapes");
+      await p.getByRole("textbox", { name: "Note" }).fill("A reading note");
+      await p
+        .locator("dialog form")
+        .getByRole("button", { name: "Save to board" })
+        .click();
+      await p.getByText("Saved to Landscapes").waitFor();
+      await p.locator("dialog:not(.reader)").waitFor({ state: "detached" });
+      await p.keyboard.press("Escape");
+      await p.locator("dialog.reader").waitFor({ state: "detached" });
+      await button(p, "Moodboards").click();
+      await p.locator(".clip").getByText("A reading note").waitFor();
+    },
+  );
+  await scenario(
+    "Keyboard photo navigation and Escape inside the mobile reader",
+    async ({ visit, lib, article }) => {
+      const { default: sharp } = await import("sharp");
+      const photo = await sharp({
+        create: { width: 80, height: 60, channels: 3, background: "#467375" },
+      })
+        .webp()
+        .toBuffer();
+      let body = "";
+      for (const caption of ["Hill", "Sun"]) {
+        const url = "https://example.org/" + caption + ".webp";
+        lib.db
+          .query("INSERT INTO media VALUES(?,?,?,?)")
+          .run(url, photo, "image/webp", Date.now());
+        body += `<p>${caption}</p><feedreader-image data-url="${url}" alt="${caption}"></feedreader-image>`;
+      }
+      lib.db
+        .query("UPDATE articles SET link=?,body=? WHERE id=?")
+        .run(
+          "https://example.org/orange",
+          body,
+          article("Orange article 1").id,
+        );
+      const p = await visit(true);
+      await p.setViewportSize({ width: 320, height: 680 });
+      await folder(p, "Orange");
+      await button(p, "Orange article 1").click();
+      await p.locator(".prose img").first().press("Enter");
+      const gallery = p.getByRole("dialog", { name: "Photo gallery" });
+      await gallery.waitFor();
+      await p.keyboard.press("ArrowRight");
+      await gallery.getByAltText("Sun").waitFor();
+      await p.keyboard.press("Escape");
+      await gallery.waitFor({ state: "detached" });
+      assert(await p.locator("dialog.reader").isVisible());
+    },
+  );
   await scenario(
     "Stale removal, empty replacement and intentional removal",
     async ({ visit, article, lib }) => {

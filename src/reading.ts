@@ -9,20 +9,20 @@ import { articleHtml } from "./parse";
 const text = (value: unknown, max: number) =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
 const legalKey = (key: string) =>
-  /^(view|folder:.{1,80}|position:\[.{1,450}\])$/.test(key);
+  /^(view|autoRead|folder:.{1,80}|position:\[.{1,450}\])$/.test(key);
 
 function setting(data: { key?: unknown; value?: unknown } | null) {
   const key = text(data?.key, 512);
   const value = JSON.stringify(data?.value);
-  if (
-    !legalKey(key) ||
-    !value ||
-    value.length > 2400 ||
-    (key === "view"
-      ? typeof data?.value !== "string"
-      : !data?.value ||
-        Array.isArray(data.value) ||
-        typeof data.value !== "object")
+  if (!legalKey(key) || !value || value.length > 2400) return;
+  if (key === "autoRead") {
+    if (typeof data?.value !== "boolean") return;
+  } else if (key === "view") {
+    if (typeof data?.value !== "string") return;
+  } else if (
+    !data?.value ||
+    Array.isArray(data.value) ||
+    typeof data.value !== "object"
   )
     return;
   return { key, value };
@@ -134,8 +134,14 @@ export function readingRoutes(
   });
   app.get("/api/reading", (c) =>
     c.json({
+      // Frequent timeline positions must not evict the reading default or a
+      // folder override when another device asks for settings.
       state: db
-        .query("SELECT * FROM reader_state ORDER BY updated DESC LIMIT 1000")
+        .query(
+          `SELECT * FROM reader_state
+           ORDER BY key='autoRead' DESC, key='view' DESC, key LIKE 'folder:%' DESC, updated DESC
+           LIMIT 1000`,
+        )
         .all(),
       // Completed articles remember their version, but should never displace
       // the unfinished stories that power Continue reading.

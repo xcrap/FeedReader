@@ -1,6 +1,6 @@
 # FeedReader
 
-FeedReader is a personal RSS and Atom reader built with Bun, TypeScript, React and SQLite. A single Bun process serves the interface, checks subscriptions and stores your library on disk.
+FeedReader is a personal RSS and Atom reader built with Bun, TypeScript, React, [Forma UI](https://xcrap.github.io/forma-ui/) and SQLite. A single Bun process serves the interface, checks subscriptions and stores your library on disk.
 
 ## Reading
 
@@ -10,17 +10,19 @@ Choose list, grid, five column grid or compact view. The five column grid lines 
 
 Today, All articles and folders open with unread stories by default. Select **Archives** to browse stories you have already read, then **Unread** to return. Search includes both groups. In Today, both Archives and search stay within the current day. If every story is read, the collection opens with just the **Archives** button. Finishing the last story while scrolling leaves that screen in place until you navigate away.
 
-Right click an article to open **Article actions** beside the pointer, or select the three dots to open the menu beside that button. You can save the story to a board, manage its offline copy or view its photo without opening the story.
+Right click an article to open **Article actions** beside the pointer, or select the three dots to open the menu beside that button. Choose **Mark read** or **Mark unread** to change its status without opening the story. You can also save the story to a board, manage its offline copy or view its photo.
 
 FeedReader prepares smaller covers for up to 2,400 images across subscriptions, even when the browser is closed. It keeps a private image cache in SQLite and trims it to 384 MiB and 14 days during refresh. The browser also preloads covers around each folder's reading position unless data saving is enabled. Opening an article starts loading its inline photos. The reader holds each photo's space open, so the text stays in place while they arrive.
 
-Open **Folder preferences** beside a folder title to choose its layout, sort order, unread filter and whether scrolling marks stories as read. These settings apply to the folder and its individual feeds. FeedReader keeps a local copy and syncs folder settings, the last collection and reading positions through SQLite. **Continue reading** returns to the last unfinished article at the saved paragraph.
+Set **Mark as read on scroll** in **Settings** to choose the default for your library. Open **Folder preferences** beside a folder title to change it for that folder and its feeds, along with layout, sort order and unread filter. Existing folders keep any previously saved scroll setting. Choose **Use default** to make a folder follow the library setting again.
+
+FeedReader syncs preferences, the last collection and reading positions across devices. **Continue reading** returns to the last unfinished article at the saved paragraph. For stories without paragraph breaks, the reader saves how far you scrolled through the text.
 
 **Refresh feeds** shows new articles as they arrive. An empty list also fills automatically during background checks. While you read, background updates wait behind a small notice so you keep your place. Select the notice to go to the first arrival in your chosen order. Search stays within the current collection. Use **Advanced search** to search the whole active library by title, article text, folder, publication, read status, bookmark or date. The text index includes the feed version and any full article already fetched.
 
 Open an article to read its publisher's text and inline photos. When a feed only provides a summary, **Full article** tries to extract the text from the public page. FeedReader sanitizes the result and caches it for a day before checking again. If the page cannot be read, the feed version remains available. **Read original** opens the publisher's page. If loading fails, use Retry. FeedReader adds the article to reading history once it loads. Bookmarks, reading history and unread status persist in SQLite.
 
-Scrolling a story completely past the top marks it as read. Reaching the end also marks the final visible stories as read. If everything fits on one screen, scroll down once to finish it. Only stories you open appear in Recently read. With Unread only enabled, stories you scroll past stay in place until you change views or reset the filter.
+With **Mark as read on scroll** enabled, scrolling a story completely past the top marks it as read. Reaching the end also marks the final visible stories as read. If everything fits on one screen, scroll down once to finish it. Only stories you open appear in Recently read. With Unread only enabled, stories you scroll past stay in place until you change views or reset the filter.
 
 Click the number beside a folder or an individual feed to mark its unread stories as read. This works from any view. Undo restores the previous unread items.
 
@@ -34,7 +36,11 @@ Click the number beside a folder or an individual feed to mark its unread storie
 
 ## Offline reading
 
-Choose **Save offline** from article actions or the reader. To download the extracted text, open **Full article** first. The **Offline** view opens the version saved on this device, even while connected. Unavailable images may be missing. Bookmarks, read status and your place in the article sync when the connection returns.
+Choose **Save offline** from article actions or the reader. In **Daily digest**, choose **Save digest offline** to download the current selection. The count excludes stories already on this device. You can follow the progress and retry individual failures.
+
+To download the extracted text, open **Full article** first. If you already saved a summary, open the story from its feed while connected, choose **Full article**, then **Upgrade offline copy**. The summary stays available until the new copy is saved.
+
+The **Offline** view opens the version saved on this device, even while connected. Unavailable images may be missing. Bookmarks, read status and your place in the article sync when the connection returns.
 
 Offline reading requires HTTPS or localhost, service workers and available browser storage. Only download on a trusted device. The browser stores selected stories and photos locally. Access follows the current session expiry. Sign out clears these downloads. Removing a local copy leaves the online article intact.
 
@@ -102,7 +108,9 @@ Use **Settings** and select **Unavailable** to see failed sources, reasons and t
 
 Import or export subscriptions in OPML from Settings. The import preview lists new subscriptions, duplicates and invalid addresses before you confirm. For an initial import from disk, run `bun run import /path/to/subscriptions.opml`. The importer keeps one folder per unique address and skips duplicates. OPML carries subscriptions only. To back up articles and reading history, use the SQLite backup command on `data/library.sqlite` and protect the resulting file.
 
-While running, FeedReader checks active feeds about every 15 minutes. Unavailable feeds remain in the library and retry every 12 hours. Refresh requests an earlier check. Each source retains its newest 300 entries plus opened or bookmarked stories. The reader fetches publisher images and may request recent article pages for missing preview metadata. It accepts public HTTP and HTTPS sources on standard ports with IPv4 connectivity.
+While running, FeedReader checks active feeds about every 15 minutes. Where supported, publishers can confirm that a feed is unchanged without sending the articles again. Temporary failures retry after five minutes, doubling the wait up to 12 hours. Other failures retry after 12 hours. A publisher can request a longer wait of up to seven days. You can still retry manually at any time.
+
+Each source retains its newest 300 entries plus opened or bookmarked stories. The reader fetches publisher images and may request recent article pages for missing preview metadata. It accepts public HTTP and HTTPS sources on standard ports with IPv4 connectivity.
 
 ## Checks
 
@@ -110,10 +118,13 @@ While running, FeedReader checks active feeds about every 15 minutes. Unavailabl
 bun run check
 bun test
 bun run build
+bun run --bun fui check -i 'web/**/*.tsx' --json
 bun run test:browser
 bun audit
 ```
 
 Tests use temporary in memory databases and a simulated identity provider. No Google credentials or personal subscription files are needed. The browser suite requires Google Chrome and the compiled interface. It uses isolated desktop and mobile contexts, stops a temporary loopback server to exercise offline reading, and checks replay after reconnecting.
+
+The build uses Forma's compiler to include styles for the components used in the interface. If the compiler cannot run, the build warns and bundles the full stylesheet. Both versions work offline.
 
 The lockfile pins the HTML parser dependencies. The Bun patch restores the `isTag` export that Cheerio Select and CSS Select expect from `domutils`. Recheck whether the patch is needed when upgrading Cheerio.

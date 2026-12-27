@@ -1,0 +1,24 @@
+.digest-downloads {
+  margin-bottom: var(--fui-space-4);
+  font-size: var(--fui-type-sm);
+}
+.digest-status span,
+.digest-failures > div {
+  display: flex;
+  align-items: center;
+  gap: var(--fui-space-2);
+}
+.digest-status span {
+  color: var(--fui-accent);
+  margin-bottom: var(--fui-space-2);
+}
+.digest-failures {
+  margin-top: var(--fui-space-3);
+  color: var(--fui-muted);
+}
+.digest-failures > div {
+  justify-content: space-between;
+}
+.focus-mode .digest-downloads {
+  display: none;
+}

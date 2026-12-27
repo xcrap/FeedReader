@@ -49,6 +49,7 @@ self.addEventListener("activate", (event) =>
   ),
 );
 async function fallback(request: Request, url: URL) {
+  if (url.pathname === "/api/status") return Response.error();
   if (url.pathname === "/" || SHELL_ASSETS.includes(url.pathname)) {
     const shellCache = await caches.open(shell);
     return (
@@ -84,6 +85,10 @@ async function fallback(request: Request, url: URL) {
         .sort((a, b) => b.published - a.published),
     });
   }
+  if (/^\/api\/articles\/\d+\/full$/.test(url.pathname)) {
+    const saved = await cache.match(url.pathname.slice(0, -5));
+    if (saved?.headers.get("X-FeedReader-Version") === "full") return saved;
+  }
   const item = await cache.match(request);
   return item ?? new Response(null, { status: 404 });
 }
@@ -94,7 +99,9 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname !== "/" &&
     !SHELL_ASSETS.includes(url.pathname) &&
-    !/^\/api\/(me$|library$|articles\/\d+|images\/\d+)/.test(url.pathname)
+    !/^\/api\/(me$|status$|library$|articles\/\d+|images\/\d+)/.test(
+      url.pathname,
+    )
   )
     return;
   event.respondWith(

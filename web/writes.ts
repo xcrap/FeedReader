@@ -31,7 +31,7 @@ export function correctClock(serverTime: number, latest: number) {
   return difference;
 }
 
-function nextTime() {
+export function nextTime() {
   const now = Date.now() + offset;
   // Resolve a click and Undo in the same millisecond, including across tabs.
   // Ignore a previous clock that has since been corrected substantially.

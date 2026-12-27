@@ -18,7 +18,8 @@ export type Account = {
   expires: number;
   offline?: boolean;
 };
-export type Download = { article: Article; feed: Feed };
+export type Download = { article: Article; feed: Feed; full?: boolean };
+export const copiesChanged = "feedreader:copies-changed";
 type DownloadBody = {
   body: string;
   embeddedCover: boolean;
@@ -59,11 +60,26 @@ export async function downloaded(user: Account) {
   await Promise.all(
     entries.map(async (req) => {
       const row = await (await cache.match(req))?.json();
-      if (row?.article && row.feed) copies.set(row.article.id, row);
+      if (row?.article && row.feed)
+        copies.set(row.article.id, {
+          ...row,
+          full: await savedFull(cache, "/api/articles/" + row.article.id),
+        });
     }),
   );
   localChanges(Array.from(copies.values(), (copy) => copy.article));
   return copies;
+}
+// Check the metadata without decoding every story on library startup. Older
+// copies used a second cache entry, then an explicit field on the main body.
+async function savedFull(cache: Cache, path: string) {
+  const saved = await cache.match(path);
+  if (!saved) return false;
+  const version = saved.headers.get("X-FeedReader-Version");
+  if (version) return version === "full";
+  return (
+    (await saved.json()).offlineFull ?? !!(await cache.match(path + "/full"))
+  );
 }
 export async function downloadBody(id: number): Promise<DownloadBody> {
   const cache = await caches.open(downloads);
@@ -105,19 +121,46 @@ async function remove(cache: Cache, id: number) {
     if (match.test(new URL(req.url).pathname)) await cache.delete(req);
   await cache.delete(entry(id));
 }
-export async function toggleDownload(
+export type DownloadAction = "save" | "saveFull" | "upgrade" | "remove";
+export async function changeDownload(
   user: Account,
   article: Article,
   feed: Feed,
-  full = false,
+  action: DownloadAction,
+  latest: () => Article | undefined,
 ) {
   if (!("serviceWorker" in navigator) || !("caches" in window))
     throw Error("Offline storage is disabled in this browser.");
+  const run = () => storeDownload(user, article, feed, action, latest);
+  const message = await (navigator.locks
+    ? navigator.locks.request(entry(article.id), run)
+    : run());
+  try {
+    localStorage.setItem(copiesChanged, crypto.randomUUID());
+  } catch {}
+  return message;
+}
+
+async function storeDownload(
+  user: Account,
+  article: Article,
+  feed: Feed,
+  action: DownloadAction,
+  latest: () => Article | undefined,
+) {
   const cache = await caches.open(downloads);
-  if (await cache.match(entry(article.id))) {
+  const existing = await cache.match(entry(article.id));
+  const path = "/api/articles/" + article.id;
+  const full = action === "saveFull" || action === "upgrade";
+  if (action === "remove") {
     await remove(cache, article.id);
     return "Offline copy removed";
   }
+  // Saving a digest twice, even from different tabs, must never remove stories.
+  if (existing && (!full || (await savedFull(cache, path))))
+    return "Already saved offline";
+  if (action === "upgrade" && !existing)
+    throw Error("The offline copy was removed.");
   if (user.offline || !user.expires || user.expires <= Date.now())
     throw Error("Reconnect to download this story.");
   await navigator.serviceWorker.register("/worker.js", {
@@ -132,43 +175,70 @@ export async function toggleDownload(
       ),
     ),
   ]);
-  const path = "/api/articles/" + article.id;
   const response = await fetch(path + (full ? "/full" : ""));
   if (!response.ok) throw Error("Could not download this story.");
   const body = await response.json();
+  if (typeof body?.body !== "string" || (full && !body.body.trim()))
+    throw Error("Could not download this story.");
   const doc = new DOMParser().parseFromString(body.body, "text/html");
   const photos = new Set(
     [...doc.images]
       .map((img) => img.getAttribute("src") || "")
       .filter((src) => src.startsWith("/api/images/" + article.id + "/")),
   );
-  if (article.image) {
-    photos.add(imageUrl(article, "card"));
-    photos.add(imageUrl(article, "full"));
+  const cover = existing ? (await existing.json()).article : article;
+  if (cover.image) {
+    photos.add(imageUrl(cover, "card"));
+    photos.add(imageUrl(cover, "full"));
   }
   let missing = 0;
+  const added: string[] = [];
   try {
     const queue = [...photos];
-    await Promise.all(
+    const workers = await Promise.allSettled(
       Array.from({ length: 3 }, async () => {
         while (queue.length) {
           const src = queue.pop()!;
+          if (existing && (await cache.match(src))) continue;
           const res = await fetch(src).catch(() => null);
-          if (res?.ok && res.headers.get("content-type")?.startsWith("image/"))
+          if (
+            res?.ok &&
+            res.headers.get("content-type")?.startsWith("image/")
+          ) {
             await cache.put(src, res);
-          else missing++;
+            added.push(src);
+          } else missing++;
         }
       }),
     );
+    if (workers.some((w) => w.status === "rejected")) throw Error();
     const current = await api<Account>("me");
+    if (!current.offline && !current.email) {
+      await clearDownloads();
+      location.reload();
+      throw Error();
+    }
     if (
       current.offline ||
       current.email !== user.email ||
       current.expires !== user.expires
     )
       throw Error();
-    await cache.put(path, Response.json({ ...body, offlineFull: full }));
-    if (full) await cache.put(path + "/full", Response.json(body));
+    // This atomic put is the commit point for upgrades. Until it succeeds
+    // the old body, its metadata and all original photos are still usable.
+    await cache.put(
+      path,
+      Response.json(
+        { ...body, offlineFull: full },
+        {
+          headers: { "X-FeedReader-Version": full ? "full" : "summary" },
+        },
+      ),
+    );
+    if (existing)
+      return missing
+        ? "Full article saved. Some images were unavailable."
+        : "Full article saved offline";
     await cache.put(
       "/.feedreader/account",
       Response.json({
@@ -178,14 +248,27 @@ export async function toggleDownload(
       }),
     );
     // Do not retain subscription URLs, which may contain a private token.
+    const state = latest();
+    const copy = state
+      ? {
+          ...article,
+          seen: state.seen,
+          opened: state.opened,
+          saved: state.saved,
+        }
+      : article;
     await cache.put(
       entry(article.id),
-      Response.json({ article, feed: { ...feed, site: "", url: "" } }),
+      Response.json({ article: copy, feed: { ...feed, site: "", url: "" } }),
     );
     return missing
       ? "Saved offline. Some images were unavailable."
       : "Saved for offline reading";
   } catch {
+    if (existing) {
+      await Promise.all(added.map((src) => cache.delete(src)));
+      throw Error("Could not upgrade. Your saved version is unchanged.");
+    }
     await remove(cache, article.id);
     throw Error(
       "Could not save an offline copy. Check your connection and storage.",
@@ -223,14 +306,17 @@ async function updateCopies(change: Change, states: ArticleState[]) {
       /^\/\.feedreader\/article\/(\d+)$/.exec(new URL(key.url).pathname)?.[1],
     );
     if (!ids.has(id)) continue;
-    const copy = await (await cache.match(key))?.json();
-    if (copy?.article) {
+    const update = async () => {
+      const copy = await (await cache.match(key))?.json();
+      if (!copy?.article) return;
       // A newer change on another device may have superseded the replay.
       const state = current.get(id);
       if (state) Object.assign(copy.article, state);
       else applyChange(copy.article, change.action, change.updated);
       await cache.put(key, Response.json(copy));
-    }
+    };
+    if (navigator.locks) await navigator.locks.request(entry(id), update);
+    else await update();
   }
 }
 async function commit(change: Change, replaying = false) {

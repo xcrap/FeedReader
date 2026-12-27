@@ -1,7 +1,22 @@
 import { upgradeBrowserStorage } from "./upgrade";
 import { createRoot } from "react-dom/client";
+import { notify as showToast } from "formafui/toast";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Cluster,
+  EmptyState,
+  Input,
+  InputGroup,
+  Kbd,
+  PageHeader,
+  Switch,
+  ToastRegion,
+} from "formafui/react";
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -57,7 +72,6 @@ import {
   type Action,
   type Article,
   type Feed,
-  type Library,
 } from "./common";
 import { mutedIds } from "./collectionLogic";
 import { articleQueue } from "./writes";
@@ -101,7 +115,9 @@ import {
   logoutKey,
   type Download,
   downloaded,
-  toggleDownload,
+  changeDownload,
+  copiesChanged,
+  type DownloadAction,
   sendChange,
   applyChange,
   localChanges,
@@ -111,10 +127,15 @@ import {
 import {
   cachedProgress,
   fetchReading,
+  hasPendingReading,
   saveProgress,
   type Progress,
 } from "./sync";
+import { pollLibrary } from "./poll";
+import type { Revisions } from "../src/revisions";
+import type { Collections } from "../src/collections";
 import Login from "./Login";
+import { DigestDownloads } from "./DigestDownloads";
 
 const nav = [
   ["today", "Today", Sun],
@@ -188,9 +209,9 @@ function App() {
   if (error)
     return (
       <main className="loading">
-        <button className="button" onClick={() => location.reload()}>
+        <Button variant="secondary" onClick={() => location.reload()}>
           Reconnect
-        </button>
+        </Button>
       </main>
     );
   if (!user)
@@ -213,7 +234,13 @@ function Workspace({ user }: { user: User }) {
   const [view, setView] = useState("today"),
     [query, setQuery] = useState(""),
     [expanded, setExpanded] = useState<string[]>([]);
-  const collections = useCollections(data.feeds, data.articles, view, goto);
+  const collections = useCollections(
+    data.feeds,
+    data.articles,
+    view,
+    goto,
+    () => load(),
+  );
   const [tools, setTools] = useState<"stats" | "boards" | BoardDraft>();
   const [focus, setFocus] = useState(false);
   const [offline, setOffline] = useState(!!user.offline);
@@ -232,10 +259,15 @@ function Workspace({ user }: { user: User }) {
     !archiveSearch;
   const [editingPrefs, setEditingPrefs] = useState(false);
   const [panel, setPanel] = useState<"settings" | "add" | Feed | null>(null);
-  const [notice, setNotice] = useState<{
-    message: string;
-    undo?: () => void;
-  }>();
+  const notices = useRef<HTMLDivElement>(null);
+  function notify(message: string, undo?: () => void) {
+    if (!notices.current) return;
+    showToast(notices.current, message, {
+      id: "library",
+      duration: 5000,
+      action: undo ? { label: "Undo", onClick: undo } : undefined,
+    });
+  }
   const [collapsed, setCollapsed] = useState(false),
     [drawer, setDrawer] = useState(false);
   const [slide, setSlide] = useState(0);
@@ -266,7 +298,7 @@ function Workspace({ user }: { user: User }) {
   const [passed, setPassed] = useState<Set<number>>(() => new Set());
   const [writes] = useState(() =>
     articleQueue(sendChange, () => {
-      setNotice({ message: "Could not save. Please try again." });
+      notify("Could not save. Please try again.");
       void load();
     }),
   );
@@ -283,8 +315,17 @@ function Workspace({ user }: { user: User }) {
         feeds: data.feeds.filter((f) => !f.paused),
       });
   }, [data.feeds, preload]);
-  async function load(target?: string, polling = false) {
-    if (polling && (loading.current || startingRefresh.current)) return;
+  const last = useRef<Revisions | undefined>(undefined);
+  const [settingsRevision, setSettingsRevision] = useState(0);
+  async function load(
+    target?: string,
+    polling = false,
+  ): Promise<Collections | undefined> {
+    if (
+      polling &&
+      (document.hidden || loading.current || startingRefresh.current)
+    )
+      return;
     const current = ++version.current;
     await writes.done();
     if (current !== version.current) return;
@@ -292,84 +333,148 @@ function Workspace({ user }: { user: User }) {
       loading.current = true;
       await syncChanges().catch(() => {});
       if (current !== version.current) return;
+      const previous = polling ? last.current : undefined;
       const beforeDownload = downloadRevision.current;
-      const [response, positions, stored, filters] = await Promise.all([
-        api<Library & { offline?: boolean }>("library"),
-        fetchReading().catch(() => cachedProgress()),
-        downloaded(user).catch(() => new Map<number, Download>()),
-        collections.reload(),
+      let update = await pollLibrary(previous);
+      if (current !== version.current) return;
+      const readingVersion = update.revisions?.reading ?? -1;
+      const readSettings =
+        !previous ||
+        !update.revisions ||
+        previous.reading !== update.revisions.reading ||
+        hasPendingReading();
+      let readingFailed = false;
+      const [positions, stored] = await Promise.all([
+        readSettings
+          ? fetchReading().catch(() => {
+              readingFailed = true;
+              return cachedProgress();
+            })
+          : undefined,
+        !previous || update.offline
+          ? downloaded(user).catch(() => new Map<number, Download>())
+          : downloads,
       ]);
-      if (current === version.current) {
-        // Never install unfiltered online rows. Keep the last complete view
-        // until retry succeeds. Downloads are available without this API.
-        if (!filters && !response.offline) {
-          setError(true);
-          return;
+      if (current !== version.current) return;
+      let filters = collections.library;
+      if (
+        !update.offline &&
+        (collections.problem ||
+          !update.revisions ||
+          filters.revision !== update.revisions.collections ||
+          !previous)
+      ) {
+        // A refresh can commit between the library and filters requests.
+        // Retry the pair once, then retain the last safe view on contention.
+        for (let attempt = 0; ; attempt++) {
+          const pending = await collections.prepare();
+          if (current !== version.current) return;
+          if (
+            pending &&
+            pending.consistent &&
+            pending.revision === update.revisions?.collections
+          ) {
+            const installed = pending.apply();
+            if (!installed) return;
+            filters = installed;
+            break;
+          }
+          if (!pending || attempt) {
+            collections.unavailable();
+            setError(true);
+            return;
+          }
+          update = await pollLibrary();
+          if (current !== version.current) return;
+          if (update.offline) break;
         }
-        localChanges(response.articles);
-        setOffline(!!response.offline);
-        if (beforeDownload === downloadRevision.current) setDownloads(stored);
-        if (positions) setProgress(positions);
-        // A background poll can lose connectivity while a story is open.
-        // Keep its loaded text in place until the reader closes.
-        if (response.offline && onlineReader.current) return;
-        const reveal =
-          !initialized.current ||
-          !!target ||
-          disconnected.current !== !!response.offline;
-        disconnected.current = !!response.offline;
-        if (reveal) {
-          const linked = target
-            ? undefined
-            : folderStory(location.hash, response);
-          const smartIds = filters?.rules
-            .filter((r) => r.enabled && r.kind === "smart")
-            .map((r) => r.id);
-          const start = response.offline
-            ? "offline"
-            : target || linked?.view || lastView(response.feeds, smartIds);
-          const hidden = mutedIds(filters?.rules);
-          setVisit(
-            folderVisit(
-              start,
-              {
-                ...response,
-                articles: response.articles.filter((a) => !hidden.has(a.id)),
-              },
-              linked?.id,
-            ),
-          );
-          setView(start);
-          setQuery("");
-          const parent = folderOf(start, response.feeds);
-          setPrefs(preferences(parent, start.startsWith("feed:")));
-          if (start.startsWith("feed:") && parent)
-            setExpanded((prev) => Array.from(new Set([...prev, parent])));
-          initialized.current = true;
-        }
-        setData((prev) => mergeLibrary(prev, response, reveal));
-        setReading((reader) => {
-          if (!reader) return reader;
-          const remaining = reader.local
-            ? new Set(stored.keys())
-            : new Set(response.articles.map((a) => a.id));
-          return remaining.has(reader.id)
-            ? {
-                ...reader,
-                order: reader.order.filter((id) => remaining.has(id)),
-              }
-            : undefined;
-        });
-        setError(false);
-        setFirst(false);
-        setNow(Date.now());
       }
+      const response = update.library;
+      last.current = update.revisions && {
+        ...update.revisions,
+        // A failed read or concurrent retry must not hide a later setting.
+        reading: readingFailed || positions === null ? -1 : readingVersion,
+      };
+      if (beforeDownload === downloadRevision.current && stored !== downloads) {
+        setDownloads(stored);
+      }
+      if (positions) {
+        setProgress(positions);
+        setSettingsRevision((n) => n + 1);
+      }
+      setError(false);
+      setNow(Date.now());
+      if (!response) {
+        setData((prev) =>
+          !update.feeds && prev.busy === update.busy
+            ? prev
+            : { ...prev, busy: update.busy, feeds: update.feeds ?? prev.feeds },
+        );
+        return;
+      }
+      localChanges(response.articles);
+      setOffline(!!update.offline);
+      // A background poll can lose connectivity while a story is open.
+      // Keep its loaded text in place until the reader closes.
+      if (update.offline && onlineReader.current) return;
+      const reveal =
+        !initialized.current ||
+        !!target ||
+        disconnected.current !== !!update.offline;
+      disconnected.current = !!update.offline;
+      if (reveal) {
+        const linked = target
+          ? undefined
+          : folderStory(location.hash, response);
+        const smartIds = filters.rules
+          .filter((r) => r.enabled && r.kind === "smart")
+          .map((r) => r.id);
+        const start = update.offline
+          ? "offline"
+          : target || linked?.view || lastView(response.feeds, smartIds);
+        const hidden = mutedIds(filters.rules);
+        setVisit(
+          folderVisit(
+            start,
+            {
+              ...response,
+              articles: response.articles.filter((a) => !hidden.has(a.id)),
+            },
+            linked?.id,
+          ),
+        );
+        setView(start);
+        setQuery("");
+        const parent = folderOf(start, response.feeds);
+        setPrefs(preferences(parent, start.startsWith("feed:")));
+        if (start.startsWith("feed:") && parent)
+          setExpanded((prev) => Array.from(new Set([...prev, parent])));
+        initialized.current = true;
+      }
+      setData((prev) => mergeLibrary(prev, response, reveal));
+      setReading((reader) => {
+        if (!reader) return reader;
+        if (reader.local && beforeDownload !== downloadRevision.current)
+          return reader;
+        const remaining = reader.local
+          ? new Set(stored.keys())
+          : new Set(response.articles.map((a) => a.id));
+        return remaining.has(reader.id)
+          ? {
+              ...reader,
+              order: reader.order.filter((id) => remaining.has(id)),
+            }
+          : undefined;
+      });
+      setFirst(false);
+      return filters;
     } catch {
       if (current === version.current) setError(true);
     } finally {
       loading.current = false;
     }
   }
+  const poll = useEffectEvent(() => void load(undefined, true));
   useEffect(() => {
     if (!reading && offline && !disconnected.current && initialized.current)
       void load();
@@ -383,7 +488,7 @@ function Workspace({ user }: { user: User }) {
     window.addEventListener("online", reconnect);
     window.addEventListener("pagehide", writes.leaving);
     function resume() {
-      if (!document.hidden) void load(undefined, true);
+      poll();
     }
     const timer = setInterval(resume, 60000);
     document.addEventListener("visibilitychange", resume);
@@ -396,19 +501,18 @@ function Workspace({ user }: { user: User }) {
   }, []);
   useEffect(() => {
     if (!data.busy) return;
-    const timer = setInterval(() => void load(undefined, true), 2200);
+    const timer = setInterval(() => poll(), 2200);
     return () => clearInterval(timer);
   }, [data.busy]);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(undefined), 5000);
-    return () => clearTimeout(timer);
-  }, [notice]);
   useLayoutEffect(() => {
     manualUnread.current.clear();
     setPassed(new Set());
   }, [view, query, unread, reverse]);
   const { feeds, articles } = data;
+  const latestArticles = useRef(articles);
+  useLayoutEffect(() => {
+    latestArticles.current = articles;
+  }, [articles]);
   // A refresh from another device can remove the current subscription or folder.
   useLayoutEffect(() => {
     if (
@@ -445,7 +549,14 @@ function Workspace({ user }: { user: User }) {
   const title = searchTerm ? "Search results" : scope;
   const prefFolder = folder || currentFeed?.folder || "";
   useLayoutEffect(() => {
-    if (first || !prefFolder) return;
+    if (first) return;
+    if (!prefFolder) {
+      const { autoRead } = preferences("");
+      setPrefs((old) =>
+        old.autoRead === autoRead ? old : { ...old, autoRead },
+      );
+      return;
+    }
     const next = preferences(prefFolder, !!currentFeed);
     setPrefs((old) =>
       old.layout === next.layout &&
@@ -455,7 +566,7 @@ function Workspace({ user }: { user: User }) {
         ? old
         : next,
     );
-  }, [feeds, first, prefFolder, currentFeed?.id]);
+  }, [feeds, first, prefFolder, currentFeed?.id, settingsRevision]);
   const date = new Date(now),
     midnight = new Date(now).setHours(0, 0, 0, 0);
   const activeArticles = articles.filter(
@@ -551,7 +662,16 @@ function Workspace({ user }: { user: User }) {
       : [];
   const stories = sorted.filter((a) => !highlights.includes(a));
   const order = [...highlights, ...stories].map((a) => a.id);
-  const { page, end, lastTop, limit, hasMore, jump, remember } = useTimeline(
+  const {
+    page,
+    end,
+    lastTop,
+    limit,
+    hasMore,
+    jump,
+    remember,
+    focusAfterReader,
+  } = useTimeline(
     first ? "" : view,
     query,
     unread,
@@ -592,31 +712,49 @@ function Workspace({ user }: { user: User }) {
   function showBoard(article: Article, src?: string, quote?: string) {
     setTools({ article, src, quote });
   }
-  async function saveOffline(article: Article, full = false) {
-    if (saving.current.has(article.id)) return;
-    saving.current.add(article.id);
-    notify(
-      downloads.has(article.id)
-        ? "Removing offline copy…"
-        : "Downloading article…",
+  async function refreshDownloads() {
+    const updated = ++downloadRevision.current;
+    const latest = await downloaded(user);
+    if (updated !== downloadRevision.current) return;
+    setDownloads(latest);
+    setReading((prev) =>
+      prev?.local && !latest.has(prev.id) ? undefined : prev,
     );
+  }
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === copiesChanged) void refreshDownloads().catch(() => {});
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [user]);
+  async function saveOffline(
+    article: Article,
+    action: DownloadAction,
+    quiet = false,
+  ) {
+    if (saving.current.has(article.id)) return false;
+    saving.current.add(article.id);
+    if (!quiet)
+      notify(
+        action === "remove" ? "Removing offline copy…" : "Downloading article…",
+      );
     try {
-      const message = await toggleDownload(
+      const message = await changeDownload(
         { ...user, offline },
         article,
         feedsByID.get(article.feedId) ?? offlineFeeds.get(article.feedId)!,
-        full,
+        action,
+        () => latestArticles.current.find((a) => a.id === article.id),
       );
-      const updated = ++downloadRevision.current;
-      const latest = await downloaded(user);
-      if (updated === downloadRevision.current) setDownloads(latest);
-      if (!latest.has(article.id))
-        setReading((prev) =>
-          prev?.id === article.id && prev.local ? undefined : prev,
-        );
-      notify(message);
+      if (!quiet) {
+        await refreshDownloads();
+        notify(message);
+      }
+      return true;
     } catch (e) {
-      notify(e instanceof Error ? e.message : "Download failed.");
+      if (!quiet) notify(e instanceof Error ? e.message : "Download failed.");
+      return false;
     } finally {
       saving.current.delete(article.id);
     }
@@ -625,8 +763,6 @@ function Workspace({ user }: { user: User }) {
     const row = saveProgress(id, paragraph, full);
     setProgress((prev) => [row, ...prev.filter((p) => p.id !== id)]);
   }
-  const notify = (message: string, undo?: () => void) =>
-    setNotice({ message, undo });
   function reveal() {
     if (archivedView) setPassed(new Set());
     setVisit("timeline");
@@ -657,10 +793,19 @@ function Workspace({ user }: { user: User }) {
     sorted.length,
     reading,
   ]);
-  function changePrefs(update: Partial<Preferences>) {
+  function changePrefs(update: Partial<Preferences>, inheritAutoRead = false) {
     remember();
     const next = { ...prefs, ...update };
-    savePreferences(prefFolder, next, update.unread !== undefined);
+    savePreferences(
+      prefFolder,
+      next,
+      update.unread !== undefined,
+      inheritAutoRead
+        ? "reset"
+        : update.autoRead !== undefined
+          ? "set"
+          : "keep",
+    );
     setPrefs(next);
   }
   function goto(target: string) {
@@ -706,6 +851,9 @@ function Workspace({ user }: { user: User }) {
     )
       keepUnread.current = action === "unread";
     const updated = writes.add(ids, action);
+    // A superseded write can leave the revision unchanged. Reconcile
+    // optimistic fields once the ordered queue has drained.
+    if (last.current) last.current.library = -1;
     for (const id of ids) {
       if (action === "unread" && !undo) manualUnread.current.add(id);
       if (action === "open" || action === "read")
@@ -814,14 +962,14 @@ function Workspace({ user }: { user: User }) {
     void act(ids, "read");
     notify(ids.length + " marked as read", () => {
       void act(ids, "unread", true);
-      setNotice(undefined);
     });
   }
   function counter(name: string, ids: number[]) {
     if (!ids.length) return null;
     const label = "Mark " + ids.length + " as read in " + name;
     return (
-      <button
+      <Button
+        variant="ghost"
         className="unread-count"
         disabled={filtersUnavailable}
         title={label}
@@ -829,7 +977,7 @@ function Workspace({ user }: { user: User }) {
         onClick={() => markAll(ids)}
       >
         {ids.length}
-      </button>
+      </Button>
     );
   }
   useEffect(() => {
@@ -888,8 +1036,8 @@ function Workspace({ user }: { user: User }) {
   });
   const displayName = user.name || user.email.split("@")[0]!;
   const sidebar = (
-    <aside>
-      <div className="brand-row">
+    <aside className="sidebar">
+      <Cluster className="brand-row" tips={!isMobile}>
         <Brand />
         <IconButton
           label="Hide sidebar"
@@ -897,10 +1045,10 @@ function Workspace({ user }: { user: User }) {
         >
           {isMobile ? <X /> : <PanelLeft />}
         </IconButton>
-      </div>
-      <div className="search">
+      </Cluster>
+      <InputGroup className="search" fullWidth>
         <Search />
-        <input
+        <Input
           placeholder={"Search " + scope}
           aria-label="Search articles"
           type="search"
@@ -922,12 +1070,13 @@ function Workspace({ user }: { user: User }) {
             <X />
           </IconButton>
         ) : (
-          <kbd>⌘ K</kbd>
+          <Kbd size="sm">⌘ K</Kbd>
         )}
-      </div>
-      <nav>
+      </InputGroup>
+      <nav aria-label="Library">
         {nav.map(([key, label, Icon]) => (
-          <button
+          <Button
+            variant="ghost"
             key={key}
             className="nav-row"
             aria-current={!searchTerm && view === key ? "page" : undefined}
@@ -935,8 +1084,8 @@ function Workspace({ user }: { user: User }) {
           >
             <Icon />
             {label}
-            {!!totals[key] && <small>{totals[key]}</small>}
-          </button>
+            {!!totals[key] && <Badge size="sm" count={totals[key]} />}
+          </Button>
         ))}
         {!offline && (
           <CollectionNav
@@ -946,21 +1095,28 @@ function Workspace({ user }: { user: User }) {
           />
         )}
         {!offline && (
-          <button className="nav-row" onClick={() => setTools("boards")}>
+          <Button
+            variant="ghost"
+            className="nav-row"
+            onClick={() => setTools("boards")}
+          >
             <LayoutPanelTop />
             Moodboards
-          </button>
+          </Button>
         )}
-        <button
+        <Button
+          variant="ghost"
           className="nav-row"
           aria-current={view === "offline" ? "page" : undefined}
           onClick={() => goto("offline")}
         >
           <CloudDownload />
-          Offline {!!downloads.size && <small>{downloads.size}</small>}
-        </button>
+          Offline{" "}
+          {!!downloads.size && <Badge size="sm" count={downloads.size} />}
+        </Button>
         {resume && (
-          <button
+          <Button
+            variant="ghost"
             className="nav-row"
             title={articles.find((a) => a.id === resume.id)?.title}
             onClick={() => {
@@ -970,9 +1126,9 @@ function Workspace({ user }: { user: User }) {
           >
             <BookOpen />
             Continue reading
-          </button>
+          </Button>
         )}
-        <div className="folder-head">
+        <Cluster className="folder-head" tips>
           <h2>Folders</h2>
           <IconButton
             label="Add a subscription"
@@ -981,7 +1137,7 @@ function Workspace({ user }: { user: User }) {
           >
             <Plus />
           </IconButton>
-        </div>
+        </Cluster>
         {folders.map((name) => {
           const children = activeFeeds.filter((f) => f.folder === name),
             expandedNow = expanded.includes(name);
@@ -1005,13 +1161,17 @@ function Workspace({ user }: { user: User }) {
                 >
                   <ChevronRight />
                 </IconButton>
-                <button
+                <Button
+                  variant="ghost"
                   className="nav-row"
+                  aria-current={
+                    !searchTerm && name === folder ? "page" : undefined
+                  }
                   onClick={() => goto("folder:" + name)}
                 >
                   {category(name)}
                   <span className="truncate">{name}</span>
-                </button>
+                </Button>
                 {counter(name, folderIds)}
               </div>
               {expandedNow &&
@@ -1021,7 +1181,8 @@ function Workspace({ user }: { user: User }) {
                     className="folder-row child"
                     data-current={!searchTerm && currentFeed?.id === f.id}
                   >
-                    <button
+                    <Button
+                      variant="ghost"
                       className="nav-row"
                       title={f.title}
                       aria-current={
@@ -1031,7 +1192,7 @@ function Workspace({ user }: { user: User }) {
                     >
                       <SourceIcon feed={f} />
                       <span className="truncate">{f.title}</span>
-                    </button>
+                    </Button>
                     {counter(f.title, byFeed.get(f.id) ?? [])}
                   </div>
                 ))}
@@ -1039,15 +1200,16 @@ function Workspace({ user }: { user: User }) {
           );
         })}
       </nav>
-      <div className="rail-actions">
-        <button
-          className="add button"
+      <Cluster className="rail-actions" tips>
+        <Button
+          variant="secondary"
+          className="add"
           disabled={offline}
           onClick={() => setPanel("add")}
         >
           <Plus />
           Add feed
-        </button>
+        </Button>
         <IconButton
           label="Reading statistics"
           disabled={offline}
@@ -1064,8 +1226,9 @@ function Workspace({ user }: { user: User }) {
         >
           <Focus />
         </IconButton>
-      </div>
-      <button
+      </Cluster>
+      <Button
+        variant="ghost"
         className="profile"
         aria-label="Settings"
         disabled={offline}
@@ -1074,17 +1237,10 @@ function Workspace({ user }: { user: User }) {
           setPanel("settings");
         }}
       >
-        <span className="avatar">
-          {displayName
-            .split(" ")
-            .slice(0, 2)
-            .map((s) => s[0])
-            .join("")
-            .toUpperCase()}
-        </span>
+        <Avatar name={displayName} tone="accent" size="sm" />
         <span className="truncate">{displayName}</span>
         <Settings2 />
-      </button>
+      </Button>
     </aside>
   );
   function story(a: Article, index: number, featured = false): ReactNode {
@@ -1150,6 +1306,7 @@ function Workspace({ user }: { user: User }) {
         {isMobile && drawer && (
           <Modal
             title="Navigation"
+            sheet
             className="drawer"
             onClose={() => setDrawer(false)}
           >
@@ -1212,11 +1369,11 @@ function Workspace({ user }: { user: User }) {
       >
         {!!arrivals.length && (
           <div className="arrivals" role="status">
-            <button className="button primary" onClick={reveal}>
+            <Button onClick={reveal}>
               {reverse ? <ArrowDown /> : <ArrowUp />}
               {arrivals.length} new{" "}
               {arrivals.length === 1 ? "article" : "articles"}
-            </button>
+            </Button>
           </div>
         )}
         <div className="content">
@@ -1226,7 +1383,7 @@ function Workspace({ user }: { user: User }) {
               reconnect
             </p>
           )}
-          <header>
+          <div className="page-top">
             {(isMobile || collapsed) && (
               <IconButton
                 label="Show sidebar"
@@ -1237,11 +1394,16 @@ function Workspace({ user }: { user: User }) {
                 {isMobile ? <Menu /> : <PanelLeft />}
               </IconButton>
             )}
-            <div className="heading">
-              <h1 className="truncate">{title}</h1>
-              {!caughtUp && (
-                <span className="truncate">
-                  {searchTerm
+            <PageHeader
+              title={title}
+              parts={{
+                heading: { className: "heading" },
+                title: { className: "truncate" },
+                description: { className: "truncate" },
+              }}
+              description={
+                !caughtUp
+                  ? searchTerm
                     ? sorted.length +
                       (sorted.length === 1 ? " result in " : " results in ") +
                       scope
@@ -1251,85 +1413,97 @@ function Workspace({ user }: { user: User }) {
                         ? "Paused. Showing stored articles."
                         : currentFeed?.error ||
                           sorted.length +
-                            (sorted.length === 1 ? " article" : " articles")}
-                </span>
-              )}
-            </div>
-            <div className="tools">
-              {searchTerm ? (
-                <IconButton label="End search" onClick={() => setQuery("")}>
-                  <X />
-                </IconButton>
-              ) : (
-                currentFeed && (
+                            (sorted.length === 1 ? " article" : " articles")
+                  : undefined
+              }
+              actions={
+                <Cluster className="tools" tips>
+                  {searchTerm ? (
+                    <IconButton label="End search" onClick={() => setQuery("")}>
+                      <X />
+                    </IconButton>
+                  ) : (
+                    currentFeed && (
+                      <IconButton
+                        label="Edit feed"
+                        disabled={offline}
+                        onClick={() => setPanel(currentFeed)}
+                      >
+                        <Settings2 />
+                      </IconButton>
+                    )
+                  )}
+                  {nextFolder && folder && !searchTerm && (
+                    <IconButton
+                      label={
+                        "Next unread folder: " +
+                        nextFolder.name +
+                        " (" +
+                        nextFolder.unread +
+                        ")"
+                      }
+                      onClick={() => goto("folder:" + nextFolder.name)}
+                    >
+                      <ArrowRight />
+                    </IconButton>
+                  )}
+                  {folder && !searchTerm && (
+                    <IconButton
+                      label="Folder preferences"
+                      onClick={() => setEditingPrefs(true)}
+                    >
+                      <SlidersHorizontal />
+                    </IconButton>
+                  )}
+                  {isMobile && !query && (
+                    <IconButton label="Search articles" onClick={focusSearch}>
+                      <Search />
+                    </IconButton>
+                  )}
                   <IconButton
-                    label="Edit feed"
-                    disabled={offline}
-                    onClick={() => setPanel(currentFeed)}
+                    label={data.busy ? "Refreshing feeds" : "Refresh feeds"}
+                    disabled={data.busy || offline}
+                    onClick={refresh}
                   >
-                    <Settings2 />
+                    <RefreshCw className={data.busy ? "spinning" : ""} />
                   </IconButton>
-                )
-              )}
-              {nextFolder && folder && !searchTerm && (
-                <IconButton
-                  label={
-                    "Next unread folder: " +
-                    nextFolder.name +
-                    " (" +
-                    nextFolder.unread +
-                    ")"
-                  }
-                  onClick={() => goto("folder:" + nextFolder.name)}
-                >
-                  <ArrowRight />
-                </IconButton>
-              )}
-              {folder && !searchTerm && (
-                <IconButton
-                  label="Folder preferences"
-                  onClick={() => setEditingPrefs(true)}
-                >
-                  <SlidersHorizontal />
-                </IconButton>
-              )}
-              {isMobile && !query && (
-                <IconButton label="Search articles" onClick={focusSearch}>
-                  <Search />
-                </IconButton>
-              )}
-              <IconButton
-                label={data.busy ? "Refreshing feeds" : "Refresh feeds"}
-                disabled={data.busy || offline}
-                onClick={refresh}
-              >
-                <RefreshCw className={data.busy ? "spinning" : ""} />
-              </IconButton>
-              {!caughtUp && !inArchives && (
-                <button
-                  className="button mark"
-                  disabled={
-                    filtersUnavailable ||
-                    (!hasUnread && (view === "digest" || !arrivals.length))
-                  }
-                  onClick={() =>
-                    markAll(markable.filter((a) => !a.seen).map((a) => a.id))
-                  }
-                  title="Mark all as read"
-                  aria-label="Mark all as read"
-                >
-                  <CheckCheck />
-                  <span>Mark all as read</span>
-                </button>
-              )}
-            </div>
-          </header>
+                  {!caughtUp && !inArchives && (
+                    <Button
+                      variant="secondary"
+                      className="mark"
+                      disabled={
+                        filtersUnavailable ||
+                        (!hasUnread && (view === "digest" || !arrivals.length))
+                      }
+                      onClick={() =>
+                        markAll(
+                          markable.filter((a) => !a.seen).map((a) => a.id),
+                        )
+                      }
+                      aria-label="Mark all as read"
+                    >
+                      <CheckCheck />
+                      <span>Mark all as read</span>
+                    </Button>
+                  )}
+                </Cluster>
+              }
+            />
+          </div>
+          {!offline && view === "digest" && !filtersUnavailable && (
+            <DigestDownloads
+              articles={sorted}
+              downloads={downloads}
+              save={(article) => saveOffline(article, "save", true)}
+              refresh={refreshDownloads}
+            />
+          )}
           {error && (
-            <button className="button" onClick={() => void load()}>
+            <Button variant="secondary" onClick={() => void load()}>
               {filtersUnavailable
                 ? "Could not load filters. Retry"
                 : "Connection lost. Retry"}
-            </button>
+            </Button>
           )}
           {first ? (
             !error && (
@@ -1339,10 +1513,10 @@ function Workspace({ user }: { user: User }) {
             )
           ) : caughtUp ? (
             <div className="caught-up">
-              <button className="button" onClick={showArchives}>
+              <Button variant="secondary" onClick={showArchives}>
                 <Archive aria-hidden="true" />
                 Archives
-              </button>
+              </Button>
             </div>
           ) : (
             <>
@@ -1354,7 +1528,7 @@ function Workspace({ user }: { user: User }) {
                       Highlights
                     </h2>
                     {picks.length > numCards && (
-                      <div className="arrows">
+                      <Cluster className="arrows" tips>
                         <IconButton
                           label="Previous highlights"
                           onClick={() =>
@@ -1373,12 +1547,12 @@ function Workspace({ user }: { user: User }) {
                         >
                           <ChevronRight />
                         </IconButton>
-                      </div>
+                      </Cluster>
                     )}
                   </div>
-                  <div className="features">
+                  <Cluster tips className="features">
                     {highlights.map((a, index) => story(a, index, true))}
-                  </div>
+                  </Cluster>
                 </section>
               )}
               <section>
@@ -1394,34 +1568,42 @@ function Workspace({ user }: { user: User }) {
                             ? "History"
                             : "Latest"}
                   </h2>
-                  <div className="filters">
+                  <Cluster className="filters" tips>
                     {canArchive ? (
-                      <button className="unread" onClick={showArchives}>
+                      <Button
+                        variant="ghost"
+                        className="unread"
+                        onClick={showArchives}
+                      >
                         <Archive size={16} aria-hidden="true" />
                         Archives
-                      </button>
+                      </Button>
                     ) : inArchives && hasUnread ? (
-                      <button
+                      <Button
+                        variant="ghost"
                         className="unread"
                         onClick={() => setVisit("timeline")}
                       >
                         <Inbox size={16} aria-hidden="true" />
                         Unread
-                      </button>
+                      </Button>
                     ) : (
                       visit === "timeline" &&
                       !archiveSearch &&
                       !collections.fixedStatus &&
                       !(archivedView && unread) && (
-                        <button
-                          className="unread"
-                          role="switch"
-                          aria-checked={unread}
-                          onClick={() => changePrefs({ unread: !unread })}
-                        >
-                          <span />
+                        <label className="unread">
+                          <Switch
+                            size="sm"
+                            checked={unread}
+                            onChange={(event) =>
+                              changePrefs({
+                                unread: event.currentTarget.checked,
+                              })
+                            }
+                          />
                           Unread only
-                        </button>
+                        </label>
                       )
                     )}
                     <IconButton
@@ -1438,9 +1620,9 @@ function Workspace({ user }: { user: User }) {
                       layout={layout}
                       change={(layout) => changePrefs({ layout })}
                     />
-                  </div>
+                  </Cluster>
                 </div>
-                <StoryList layout={layout}>
+                <StoryList layout={layout} behindReader={!!current}>
                   {stories.slice(0, limit).map((a, index) => story(a, index))}
                 </StoryList>
                 {nextFolder &&
@@ -1450,20 +1632,23 @@ function Workspace({ user }: { user: User }) {
                   !!stories.length &&
                   !inArchives && (
                     <div className="next-folder">
-                      <button
-                        className="button"
+                      <Button
+                        variant="secondary"
+
                         onClick={() => goto("folder:" + nextFolder.name)}
                       >
                         Next · {nextFolder.name} ({nextFolder.unread}){" "}
                         <ArrowRight />
-                      </button>
+                      </Button>
                     </div>
                   )}
                 {!stories.length && (
-                  <div className="empty">
-                    <Rss />
-                    <h3>
-                      {searchTerm
+                  <EmptyState
+                    className="empty"
+                    icon={<Rss />}
+                    level={3}
+                    title={
+                      searchTerm
                         ? "No results"
                         : view === "offline" && !downloads.size
                           ? "No downloads yet"
@@ -1477,35 +1662,46 @@ function Workspace({ user }: { user: User }) {
                                   ? "No reading history"
                                   : currentFeed?.error
                                     ? "Feed unavailable"
-                                    : "No stories here yet"}
-                    </h3>
-                    {searchTerm ? (
-                      <button onClick={() => setQuery("")}>Clear search</button>
-                    ) : view === "offline" && !downloads.size ? (
-                      <p>Open a story and choose Save offline.</p>
-                    ) : offline && !feeds.length ? (
-                      <p>Reconnect to download more stories.</p>
-                    ) : !feeds.length ? (
-                      <button
-                        className="button primary"
-                        onClick={() => setPanel("add")}
-                      >
-                        Add feed
-                      </button>
-                    ) : unread && !archivedView ? (
-                      <button onClick={() => changePrefs({ unread: false })}>
-                        Show all
-                      </button>
-                    ) : currentFeed?.error ? (
-                      <button onClick={() => setPanel(currentFeed)}>
-                        Edit feed
-                      </button>
-                    ) : view === "all" && !searchTerm ? null : (
-                      <button onClick={() => goto("all")}>
-                        Browse all articles
-                      </button>
-                    )}
-                  </div>
+                                    : "No stories here yet"
+                    }
+                    description={
+                      view === "offline" && !downloads.size && !searchTerm
+                        ? "Open a story and choose Save offline."
+                        : offline && !feeds.length && !searchTerm
+                          ? "Reconnect to download more stories."
+                          : undefined
+                    }
+                    actions={
+                      searchTerm ? (
+                        <Button variant="ghost" onClick={() => setQuery("")}>
+                          Clear search
+                        </Button>
+                      ) : (view === "offline" && !downloads.size) ||
+                        (offline && !feeds.length) ? null : !feeds.length ? (
+                        <Button onClick={() => setPanel("add")}>
+                          Add feed
+                        </Button>
+                      ) : unread && !archivedView ? (
+                        <Button
+                          variant="ghost"
+                          onClick={() => changePrefs({ unread: false })}
+                        >
+                          Show all
+                        </Button>
+                      ) : currentFeed?.error ? (
+                        <Button
+                          variant="ghost"
+                          onClick={() => setPanel(currentFeed)}
+                        >
+                          Edit feed
+                        </Button>
+                      ) : view === "all" && !searchTerm ? null : (
+                        <Button variant="ghost" onClick={() => goto("all")}>
+                          Browse all articles
+                        </Button>
+                      )
+                    }
+                  />
                 )}
                 {hasMore && (
                   <div ref={end} className="timeline-end" aria-hidden="true" />
@@ -1529,8 +1725,16 @@ function Workspace({ user }: { user: User }) {
         {panel && (
           <Manage
             panel={panel}
+            onDefaultChange={() =>
+              setPrefs((old) => ({
+                ...old,
+                autoRead: preferences(prefFolder, !!currentFeed).autoRead,
+              }))
+            }
             syncing={data.busy}
-            reload={() => load()}
+            reload={async () => {
+              await load();
+            }}
             folder={folder}
             feeds={feeds}
             articles={articles}
@@ -1554,7 +1758,7 @@ function Workspace({ user }: { user: User }) {
           />
         )}
       </DialogPresence>
-      <DialogPresence>
+      <DialogPresence afterExit={focusAfterReader}>
         {current && reading && (
           <Reader
             article={current}
@@ -1564,6 +1768,7 @@ function Workspace({ user }: { user: User }) {
             initialFull={!!progress.find((p) => p.id === current.id)?.full}
             onProgress={reportProgress}
             offline={downloads.has(current.id)}
+            offlineFull={!!downloads.get(current.id)?.full}
             disconnected={reading.local || offline}
             onOffline={saveOffline}
             onBoard={
@@ -1582,7 +1787,11 @@ function Workspace({ user }: { user: User }) {
               act([id], keepUnread.current ? "history" : "open");
             }}
             close={() => {
-              jump(current.id, true);
+              jump(
+                current.id,
+                true,
+                readerOrder[readerIndex + 1] ?? readerOrder[readerIndex - 1],
+              );
               setReading(undefined);
             }}
             prev={readerIndex > 0 ? () => skip(-1) : undefined}
@@ -1614,12 +1823,7 @@ function Workspace({ user }: { user: User }) {
           />
         ) : null}
       </DialogPresence>
-      {notice && (
-        <div role="status" className="toast">
-          {notice.message}
-          {notice.undo && <button onClick={notice.undo}>Undo</button>}
-        </div>
-      )}
+      <ToastRegion ref={notices} position="bottom" limit={1} />
     </div>
   );
 }

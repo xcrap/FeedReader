@@ -2,35 +2,25 @@ import sharp from "sharp";
 import { load } from "cheerio";
 import { download, webUrl } from "./network";
 import { photoLimit } from "./parse";
-import type { Library, Article, Feed } from "./db";
+import type { Library, Feed } from "./db";
 import { pool } from "./sync";
 
-async function preview(lib: Library, a: Article, fetchPage: typeof download) {
-  if (!a.link) return;
-  try {
-    const { body, url, type } = await fetchPage(a.link, 2_500_000);
-    if (type !== "text/html") return;
-    const $ = load(body.toString());
-    const image = webUrl(
-      $('meta[property="og:image"],meta[name="twitter:image"]')
-        .first()
-        .attr("content"),
-      url,
-    );
-    const snippet = (
-      $('meta[property="og:description"],meta[name="description"]')
-        .first()
-        .attr("content") || ""
-    ).slice(0, 450);
-    lib.db
-      .query(
-        `UPDATE articles SET image=?,snippet=COALESCE(NULLIF(snippet,''),?)
-         WHERE id=? AND link=? AND image='' AND feedId IN (SELECT id FROM feeds WHERE paused=0)`,
-      )
-      .run(image, snippet, a.id, a.link);
-  } catch {
-    /* Metadata is optional. */
-  }
+async function preview(link: string, fetchPage: typeof download) {
+  const { body, url, type } = await fetchPage(link, 2_500_000);
+  if (type !== "text/html") return;
+  const $ = load(body.toString());
+  const image = webUrl(
+    $('meta[property="og:image"],meta[name="twitter:image"]')
+      .first()
+      .attr("content"),
+    url,
+  );
+  const snippet = (
+    $('meta[property="og:description"],meta[name="description"]')
+      .first()
+      .attr("content") || ""
+  ).slice(0, 450);
+  return { image, snippet };
 }
 
 // Only publish local paths. The key identifies a specific image within this
@@ -390,28 +380,80 @@ export function mediaStore(lib: Library, loadImage = download) {
     });
     return warming;
   }
-  async function prepare() {
+  // Keep the 60 story window *before* excluding stories with covers.
+  const candidates = lib.db.query<{ id: number; link: string }, [number]>(`
+    SELECT id, link FROM (
+      SELECT id, link, published, image FROM articles
+      WHERE feedId IN (SELECT id FROM feeds WHERE paused=0)
+      ORDER BY published DESC, id DESC LIMIT 60
+    ) WHERE link<>'' AND image='' AND published>?`);
+  const applyPreview = lib.db.query(`
+    UPDATE articles SET image=?1,snippet=COALESCE(NULLIF(snippet,''),?2)
+    WHERE id=?3 AND link=?4 AND image='' AND (?1<>'' OR (snippet='' AND ?2<>''))
+    AND feedId IN (SELECT id FROM feeds WHERE paused=0)`);
+  const previews = new Map<
+    string,
+    {
+      expires: number;
+      result?: Awaited<ReturnType<typeof preview>>;
+    }
+  >();
+  async function preparePreviews() {
+    let newCovers = false;
+    const links = new Map<string, number[]>();
+    for (const { id, link } of candidates.all(Date.now() - 2 * 86400000)) {
+      const ids = links.get(link) ?? [];
+      ids.push(id);
+      links.set(link, ids);
+    }
+    await pool([...links], 3, async ([link, ids]) => {
+      let entry = previews.get(link);
+      if (!entry || entry.expires <= Date.now()) {
+        try {
+          const result = await preview(link, loadImage);
+          entry = { result, expires: Date.now() + 6 * 3600000 };
+        } catch {
+          entry = { expires: Date.now() + 10 * 60000 };
+        }
+        previews.delete(link);
+        if (previews.size >= 1200)
+          previews.delete(previews.keys().next().value!);
+        previews.set(link, entry);
+      }
+      if (entry.result)
+        for (const id of ids)
+          if (
+            applyPreview.run(entry.result.image, entry.result.snippet, id, link)
+              .changes &&
+            entry.result.image
+          )
+            newCovers = true;
+    });
+    return newCovers;
+  }
+  // Refreshes can overlap their metadata phase. Share one pool and rescan
+  // after a concurrent refresh so new arrivals are not skipped.
+  let preparing: Promise<void> | undefined;
+  let rescan = false;
+  function prepare() {
+    if (preparing) {
+      rescan = true;
+      return preparing;
+    }
     lib.db
       .query("DELETE FROM media WHERE created<?")
       .run(Date.now() - 14 * 86400000);
     trim();
-    const paused = new Set(
-      lib
-        .feeds()
-        .filter((f) => f.paused)
-        .map((f) => f.id),
-    );
-    const recent = lib
-      .articles()
-      .filter((a) => !paused.has(a.feedId))
-      .slice(0, 60)
-      .filter(
-        (a) => a.link && !a.image && a.published > Date.now() - 2 * 86400000,
-      );
-    const covers = warm();
-    await pool(recent, 3, (a) => preview(lib, a, loadImage));
-    await covers;
-    if (recent.length) await warm();
+    preparing = (async () => {
+      do {
+        rescan = false;
+        const [, newCovers] = await Promise.all([warm(), preparePreviews()]);
+        if (newCovers) await warm();
+      } while (rescan);
+    })().finally(() => {
+      preparing = undefined;
+    });
+    return preparing;
   }
   return { article, story, cached, thumbnail, icon, prepare, warm };
 }

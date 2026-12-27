@@ -224,3 +224,60 @@ test("an icon and article photo with the same address have independent image siz
   expect((await sharp(await cover.bytes()).metadata()).width).toBe(450);
   lib.db.close();
 });
+
+test("metadata scans share a bounded pool and only consider the latest 60 active entries", async () => {
+  const lib = library(65);
+  const [first, second] = lib.feeds();
+  lib.db.query("UPDATE feeds SET paused=1 WHERE id=?").run(second!.id);
+  lib.db.exec(
+    "UPDATE articles SET image='',snippet='',published=" + Date.now(),
+  );
+  const latest = lib
+    .articles()
+    .filter((a) => a.feedId === first!.id)
+    .slice(0, 60);
+  // A covered story takes one of the slots. Two articles with the same
+  // publisher URL share one request.
+  lib.db
+    .query("UPDATE articles SET image=? WHERE id=?")
+    .run("https://example.org/photo", latest[0]!.id);
+  lib.db
+    .query("INSERT INTO media VALUES(?,?,?,?)")
+    .run(
+      "card:https://example.org/photo",
+      Buffer.from("photo"),
+      "image/webp",
+      Date.now(),
+    );
+  lib.db
+    .query("UPDATE articles SET link=? WHERE id=?")
+    .run(latest[1]!.link, latest[2]!.id);
+  const calls: string[] = [];
+  let active = 0,
+    peak = 0;
+  const media = mediaStore(lib, async (url) => {
+    calls.push(url);
+    peak = Math.max(peak, ++active);
+    await Bun.sleep(1);
+    --active;
+    if (url === latest[3]!.link) throw Error("Connection interrupted");
+    return {
+      url,
+      type: "text/html",
+      body: Buffer.from('<meta name="description" content="Summary">'),
+    };
+  });
+  await Promise.all([media.prepare(), media.prepare(), media.prepare()]);
+  await media.prepare();
+  expect(peak).toBe(3);
+  expect(calls.sort()).toEqual(
+    latest
+      .filter((_, i) => i !== 0 && i !== 2)
+      .map((a) => a.link)
+      .sort(),
+  );
+  expect(lib.articles().filter((a) => a.snippet === "Summary")).toHaveLength(
+    58,
+  );
+  lib.db.close();
+});
